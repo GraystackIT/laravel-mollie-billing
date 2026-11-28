@@ -9,7 +9,9 @@
             "times": 10,
             "id": "sub_oXC6gaZqFi",
             "status": "active",
-            "next_payment_date": "2026-11-29"
+            "next_payment_date": "2026-11-29",
+            "canceled_at": null,
+            "payments": []
         },
         "monthly": {
             "interval": "1 month",
@@ -18,7 +20,9 @@
             "times": null,
             "id": "sub_AKVrjrMYy6",
             "status": "active",
-            "next_payment_date": "2026-11-29"
+            "next_payment_date": "2026-11-29",
+            "canceled_at": null,
+            "payments": []
         },
         "month_end": {
             "interval": "1 month",
@@ -27,7 +31,9 @@
             "times": null,
             "id": "sub_Tg9i2kwpFt",
             "status": "active",
-            "next_payment_date": "2026-12-31"
+            "next_payment_date": "2026-12-31",
+            "canceled_at": null,
+            "payments": []
         },
         "pinned": {
             "interval": "1 month",
@@ -36,7 +42,9 @@
             "times": null,
             "id": "sub_6HY3b4MFek",
             "status": "active",
-            "next_payment_date": "2026-11-29"
+            "next_payment_date": "2026-11-29",
+            "canceled_at": null,
+            "payments": []
         }
     },
     "mandate_id": "mdt_2yqppcWmZw",
@@ -47,8 +55,16 @@
             "rebuilt_world": false,
             "observations": [],
             "problems": []
+        },
+        {
+            "at": "2026-11-28T16:50:47+00:00",
+            "created_world": false,
+            "rebuilt_world": false,
+            "observations": [],
+            "problems": []
         }
     ],
-    "last_checked_at": "2026-11-28T08:35:59+00:00",
-    "last_problems": []
+    "last_checked_at": "2026-11-28T16:50:47+00:00",
+    "last_problems": [],
+    "mandate_last_valid_at": "2026-11-28T16:50:47+00:00"
 }

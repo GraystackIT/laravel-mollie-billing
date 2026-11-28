@@ -722,9 +722,18 @@
             "problems": [],
             "warnings": [],
             "log": []
+        },
+        {
+            "at": "2026-11-28T16:50:47+00:00",
+            "created_world": false,
+            "jobs_ran": false,
+            "observations": [],
+            "problems": [],
+            "warnings": [],
+            "log": []
         }
     ],
-    "last_checked_at": "2026-11-28T08:35:59+00:00",
+    "last_checked_at": "2026-11-28T16:50:47+00:00",
     "last_problems": [],
     "receiver": {
         "webhooks": {
