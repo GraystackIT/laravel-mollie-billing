@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-11-28
+
+### Fixed
+
+- **A refund line whose refund was booked and then reversed is re-opened, not dropped.** When the
+  refund was booked by another actor and reversed, or Mollie replayed a refund whose booking was
+  reversed, `InvoiceService::createRefund()` settled the line and paid nothing; it now goes back to
+  `pending_refund_retries` with its token and a moved idempotency key.
+- **`createRefund()` no longer trusts its refund snapshot past the lock lease.** The books are read
+  once more before the credit note is written, a snapshot older than half the lock lease is
+  re-read per line, a refund adopted from a cached list is re-read by id first, and
+  `refunded_net` is recomputed from the books when a line is dropped at that last look.
+
+### Changed
+
+- **`createRefund()` reads the refund history once per refund lock** instead of once per line
+  and lookup, and fetches a payment's Mollie refund list once instead of per line.
+
 ## [1.1.0] - 2026-11-28
 
 ### Fixed
