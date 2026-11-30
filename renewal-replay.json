@@ -212,10 +212,10 @@
                 }
             },
             "now": {
-                "status": "cancelled",
-                "plan": "canary_pro",
+                "status": "expired",
+                "plan": null,
                 "period_starts_at": "2026-10-27T00:00:00+00:00",
-                "next_billing_date": "2026-11-27T00:00:00+00:00",
+                "next_billing_date": null,
                 "ends_at": "2026-11-29T16:55:25+00:00",
                 "wallets": {
                     "tokens": 200,
@@ -225,7 +225,8 @@
             },
             "past_due_since": "2026-11-27T08:15:38+00:00",
             "milestones": {
-                "cancelled": "2026-11-29T16:55:31+00:00"
+                "cancelled": "2026-11-29T16:55:31+00:00",
+                "expired": "2026-11-30T21:22:36+00:00"
             }
         }
     },
@@ -576,12 +577,13 @@
             "done": true
         }
     },
-    "jobs_ran_on": "2026-11-29",
+    "jobs_ran_on": "2026-11-30",
     "jobs_runs": [
         "2026-11-26T20:52:03+00:00",
         "2026-11-27T08:15:47+00:00",
         "2026-11-28T08:35:54+00:00",
-        "2026-11-29T16:55:25+00:00"
+        "2026-11-29T16:55:25+00:00",
+        "2026-11-30T21:22:32+00:00"
     ],
     "events": [
         {
@@ -663,6 +665,11 @@
             "event": "SubscriptionCancelled",
             "scenario": "failed_renewal",
             "at": "2026-11-29T16:55:25+00:00"
+        },
+        {
+            "event": "SubscriptionExpired",
+            "scenario": "failed_renewal",
+            "at": "2026-11-30T21:22:32+00:00"
         }
     ],
     "visits": [
@@ -752,9 +759,20 @@
             "problems": [],
             "warnings": [],
             "log": []
+        },
+        {
+            "at": "2026-11-30T21:22:36+00:00",
+            "created_world": false,
+            "jobs_ran": true,
+            "observations": [
+                "failed_renewal: expired after dunning"
+            ],
+            "problems": [],
+            "warnings": [],
+            "log": []
         }
     ],
-    "last_checked_at": "2026-11-29T16:55:32+00:00",
+    "last_checked_at": "2026-11-30T21:22:36+00:00",
     "last_problems": [],
     "receiver": {
         "webhooks": {
