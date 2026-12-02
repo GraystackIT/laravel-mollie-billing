@@ -9,7 +9,7 @@
             "times": 10,
             "id": "sub_oXC6gaZqFi",
             "status": "active",
-            "next_payment_date": "2026-12-01",
+            "next_payment_date": "2026-12-03",
             "canceled_at": null,
             "payments": [
                 {
@@ -30,6 +30,26 @@
                     "amount": "1.00",
                     "expected_cycle": [
                         "2026-11-30"
+                    ]
+                },
+                {
+                    "id": "tr_RWQFHUfms2SXSNDf7RJaJ",
+                    "created_at": "2026-12-01T00:37:05+00:00",
+                    "paid_at": null,
+                    "status": "pending",
+                    "amount": "1.00",
+                    "expected_cycle": [
+                        "2026-12-01"
+                    ]
+                },
+                {
+                    "id": "tr_M7NxT5ygcvYXQVENoyLaJ",
+                    "created_at": "2026-12-02T00:28:25+00:00",
+                    "paid_at": null,
+                    "status": "pending",
+                    "amount": "1.00",
+                    "expected_cycle": [
+                        "2026-12-02"
                     ]
                 }
             ]
@@ -104,6 +124,14 @@
                     "newest_charge": "tr_EuQBguWZj5NG6jaxtDDaJ",
                     "newest_charge_status": "pending",
                     "answer": "refused: already charged"
+                },
+                {
+                    "at": "2026-12-02T05:44:41+00:00",
+                    "sent": "2027-01-01",
+                    "kind": "later",
+                    "newest_charge": "tr_EuQBguWZj5NG6jaxtDDaJ",
+                    "newest_charge_status": "pending",
+                    "answer": "refused: already charged"
                 }
             ],
             "start_date_today_answer": {
@@ -153,9 +181,19 @@
                 "pinned: today's date (2026-11-30) was refused: already charged"
             ],
             "problems": []
+        },
+        {
+            "at": "2026-12-02T05:44:39+00:00",
+            "created_world": false,
+            "rebuilt_world": false,
+            "observations": [
+                "daily: charge #2 tr_RWQFHUfms2SXSNDf7RJaJ created 2026-12-01T00:37:05+00:00 (pending, 1.00)",
+                "daily: charge #3 tr_M7NxT5ygcvYXQVENoyLaJ created 2026-12-02T00:28:25+00:00 (pending, 1.00)"
+            ],
+            "problems": []
         }
     ],
-    "last_checked_at": "2026-11-30T21:22:36+00:00",
+    "last_checked_at": "2026-12-02T05:44:39+00:00",
     "last_problems": [],
-    "mandate_last_valid_at": "2026-11-30T21:22:36+00:00"
+    "mandate_last_valid_at": "2026-12-02T05:44:39+00:00"
 }
