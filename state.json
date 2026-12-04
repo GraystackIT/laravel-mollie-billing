@@ -9,7 +9,7 @@
             "times": 10,
             "id": "sub_oXC6gaZqFi",
             "status": "active",
-            "next_payment_date": "2026-12-04",
+            "next_payment_date": "2026-12-05",
             "canceled_at": null,
             "payments": [
                 {
@@ -60,6 +60,16 @@
                     "amount": "1.00",
                     "expected_cycle": [
                         "2026-12-03"
+                    ]
+                },
+                {
+                    "id": "tr_6S39qNauDVcz4TojYASaJ",
+                    "created_at": "2026-12-04T00:24:15+00:00",
+                    "paid_at": null,
+                    "status": "pending",
+                    "amount": "1.00",
+                    "expected_cycle": [
+                        "2026-12-04"
                     ]
                 }
             ]
@@ -150,6 +160,14 @@
                     "newest_charge": "tr_EuQBguWZj5NG6jaxtDDaJ",
                     "newest_charge_status": "pending",
                     "answer": "refused: already charged"
+                },
+                {
+                    "at": "2026-12-04T16:57:14+00:00",
+                    "sent": "2027-01-01",
+                    "kind": "later",
+                    "newest_charge": "tr_EuQBguWZj5NG6jaxtDDaJ",
+                    "newest_charge_status": "pending",
+                    "answer": "refused: already charged"
                 }
             ],
             "start_date_today_answer": {
@@ -218,9 +236,18 @@
                 "daily: charge #4 tr_YDPgBR8CxhH33TYAiZPaJ created 2026-12-03T00:21:49+00:00 (pending, 1.00)"
             ],
             "problems": []
+        },
+        {
+            "at": "2026-12-04T16:57:11+00:00",
+            "created_world": false,
+            "rebuilt_world": false,
+            "observations": [
+                "daily: charge #5 tr_6S39qNauDVcz4TojYASaJ created 2026-12-04T00:24:15+00:00 (pending, 1.00)"
+            ],
+            "problems": []
         }
     ],
-    "last_checked_at": "2026-12-03T10:11:37+00:00",
+    "last_checked_at": "2026-12-04T16:57:11+00:00",
     "last_problems": [],
-    "mandate_last_valid_at": "2026-12-03T10:11:37+00:00"
+    "mandate_last_valid_at": "2026-12-04T16:57:11+00:00"
 }
