@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-06
+
+### Fixed
+
+- **A usage type that was never credited no longer shows as used up.** A type added to a plan
+  has no wallet on running subscriptions until the next renewal; the usage meters read that as a
+  balance of zero and showed the whole quota consumed, in red. `usedBillingQuota()` now answers 0
+  without a wallet, and the meter on the dashboard and the usage page shows "not credited yet,
+  nothing used" (new `credited` parameter, translation key `billing::portal.usage_not_credited`).
+
 ## [1.1.1] - 2026-11-28
 
 ### Fixed
