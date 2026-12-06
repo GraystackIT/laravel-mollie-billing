@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-06
+
+### Fixed
+
+- **A usage type with a quota of 0 no longer shows as "not credited yet".** Such a type never gets
+  a wallet from a credit, and on a Local plan (the default free plan lists two) not from a renewal
+  either, so since 1.1.2 its meter promised a credit that never comes. It shows "0 of 0 remaining"
+  again.
+
 ## [1.1.2] - 2026-12-06
 
 ### Fixed
