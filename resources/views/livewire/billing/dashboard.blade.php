@@ -413,6 +413,9 @@ new class extends Component {
                     'purchased_balance' => $wallet !== null
                         ? WalletUsageService::getPurchasedBalance($wallet)
                         : 0,
+                    // No wallet yet: the type joined the plan after this period was
+                    // credited. Nothing is used and nothing is credited — see the meter.
+                    'credited' => $wallet !== null,
                 ];
             }
         }
@@ -908,13 +911,14 @@ new class extends Component {
                             :balance="$usage['balance']"
                             :purchased-balance="$usage['purchased_balance']"
                             :trial="$usage['trial']"
+                            :credited="$usage['credited']"
                             {{-- The balances belong in the key. A child component keeps its own
                                  state across a parent re-render, so with a fixed key the meter
                                  kept showing the numbers it first mounted with: redeeming a
                                  credits coupon reported success while the meter still displayed
                                  the old balance, and only a full page load revealed the credits
                                  the customer had just been told they received. --}}
-                            :key="'usage-'.$usage['type'].'-'.$usage['balance'].'-'.$usage['purchased_balance']"
+                            :key="'usage-'.$usage['type'].'-'.$usage['balance'].'-'.$usage['purchased_balance'].'-'.(int) $usage['credited']"
                         />
                     @endforeach
                 </div>

@@ -226,6 +226,27 @@ recorded grant is the only thing that stays true. A trial from before the marker
 or one whose marker no longer describes the plan the billable is on, falls back to
 re-deriving. `tests/Feature/Wallet/TrialGrantedQuotaTest.php` pins both.
 
+### A usage type without a wallet is uncredited, not used up (6 December 2026)
+
+A wallet is created by its first credit or its first debit. A usage type added to a plan's
+catalogue therefore has no wallet on any running subscription until the next renewal credits it
+(or a debit books overage onto a new one). In that window nothing has been used *and* nothing has
+been credited — `remainingBillingQuota()` and `hasBillingQuotaLeft()` keep answering 0 from the
+books, which is right: the quota has not been granted yet. The usage gate is not closed by that
+alone: where `canChargeBillingOverage()` allows it (an active Mollie subscription with a mandate
+and a positive overage price, say), `hasBillingQuotaLeft()` still says yes and the first debit
+creates the wallet in overage.
+
+The meters used to read the missing wallet as a balance of zero, so `used = included − 0` showed
+the whole quota as consumed — red, "0 of 5,000 remaining" — for a customer who had not used one
+unit. `usedBillingQuota()` now answers 0 without a wallet, and the usage meter takes a `credited`
+flag (the dashboard and the usage page pass it; without props it reads the wallet itself) and
+shows "not credited yet, nothing used" in a neutral state instead of a bar — without an amount
+(a trial's granted share of a type it began without is 0) and without promising a renewal (a
+cancelled subscription will not have one). Crediting the missing
+wallets on the spot was considered and rejected: a grant outside the renewal would need its own
+idempotency, proration and audit trail, and the display was the only thing that was wrong.
+
 ### A trial is free, including what is added during it
 
 Seats, addons and quantities added while the trial runs are not charged, and removing

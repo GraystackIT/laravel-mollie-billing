@@ -126,6 +126,7 @@ return [
     'usage_trial_remaining' => 'Testphase: :remaining von :total übrig',
     'usage_purchased_remaining' => 'Gekauft: :remaining von :total übrig',
     'usage_carried_over' => '+ :count übertragen',
+    'usage_not_credited' => 'Noch nicht gutgeschrieben, nichts verbraucht',
     'view_all_invoices' => 'Alle ansehen',
     'recent_invoices' => 'Letzte Rechnungen',
     'no_invoices' => 'Noch keine Rechnungen.',

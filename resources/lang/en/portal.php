@@ -126,6 +126,7 @@ return [
     'usage_trial_remaining' => 'Trial: :remaining of :total remaining',
     'usage_purchased_remaining' => 'Purchased: :remaining of :total remaining',
     'usage_carried_over' => '+ :count carried over',
+    'usage_not_credited' => 'Not credited yet, nothing used',
     'view_all_invoices' => 'View all',
     'recent_invoices' => 'Recent invoices',
     'no_invoices' => 'No invoices yet.',

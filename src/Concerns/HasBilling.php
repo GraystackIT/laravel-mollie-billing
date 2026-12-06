@@ -530,11 +530,18 @@ trait HasBilling
     public function usedBillingQuota(string $type): int
     {
         $wallet = $this->getWallet($type);
-        $balance = (int) ($wallet?->balanceInt ?? 0);
+
+        // No wallet, no usage: the first debit creates it, so where there is none nothing was
+        // ever booked. Read as a balance of zero it measured the whole quota as consumed — the
+        // state of every running subscription the day a usage type joins its plan, until the
+        // next renewal credits it.
+        if ($wallet === null) {
+            return 0;
+        }
+
+        $balance = (int) $wallet->balanceInt;
         $included = $this->grantedBillingQuota($type);
-        $purchased = $wallet !== null
-            ? WalletUsageService::getPurchasedBalance($wallet)
-            : 0;
+        $purchased = WalletUsageService::getPurchasedBalance($wallet);
 
         // Plan credits are consumed first. The plan-only balance is the wallet
         // balance minus any surviving purchased credits. Used = how much of the

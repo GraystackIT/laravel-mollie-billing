@@ -127,6 +127,9 @@ new class extends Component {
                     'purchased_balance' => $wallet !== null
                         ? WalletUsageService::getPurchasedBalance($wallet)
                         : 0,
+                    // No wallet yet: the type joined the plan after this period was
+                    // credited. Nothing is used and nothing is credited — see the meter.
+                    'credited' => $wallet !== null,
                 ];
             }
         }
@@ -146,6 +149,7 @@ new class extends Component {
                 'trial' => false,
                 'balance' => (int) ($wallet->balanceInt ?? 0),
                 'purchased_balance' => WalletUsageService::getPurchasedBalance($wallet),
+                'credited' => true,
             ];
         }
 
@@ -354,8 +358,9 @@ new class extends Component {
                     :balance="$meter['balance']"
                     :purchased-balance="$meter['purchased_balance']"
                     :trial="$meter['trial']"
+                    :credited="$meter['credited']"
                     {{-- Balances in the key — see the dashboard's meters for why. --}}
-                    :key="'history-meter-'.$meter['type'].'-'.$meter['balance'].'-'.$meter['purchased_balance']"
+                    :key="'history-meter-'.$meter['type'].'-'.$meter['balance'].'-'.$meter['purchased_balance'].'-'.(int) $meter['credited']"
                 />
             @endforeach
         </div>

@@ -14,6 +14,7 @@ new class extends Component {
     public ?int $propBalance = null;
     public ?int $propPurchasedBalance = null;
     public ?bool $propTrial = null;
+    public bool $propCredited = true;
 
     public function mount(
         string $type,
@@ -22,6 +23,7 @@ new class extends Component {
         ?int $balance = null,
         ?int $purchasedBalance = null,
         ?bool $trial = null,
+        ?bool $credited = null,
     ): void {
         $this->type = $type;
         $this->label = $label ?? ucfirst($type);
@@ -29,6 +31,7 @@ new class extends Component {
         $this->propBalance = $balance;
         $this->propPurchasedBalance = $purchasedBalance;
         $this->propTrial = $trial;
+        $this->propCredited = $credited ?? true;
     }
 
     public function data(): array
@@ -38,6 +41,7 @@ new class extends Component {
             $balance = $this->propBalance ?? 0;
             $purchasedBalance = $this->propPurchasedBalance ?? 0;
             $isTrial = (bool) $this->propTrial;
+            $credited = $this->propCredited;
         } else {
             // Authorized: without props this renders real wallet balances, and
             // `resolveBillable()` will match a query parameter against any billable's
@@ -55,6 +59,16 @@ new class extends Component {
                 : null;
             $balance = (int) ($wallet?->balanceInt ?? 0);
             $purchasedBalance = $wallet !== null ? WalletUsageService::getPurchasedBalance($wallet) : 0;
+            $credited = $wallet !== null;
+        }
+
+        // A type the plan lists but no wallet holds yet — it joined the plan after this period
+        // was credited, and the next renewal (or the first debit) creates the wallet. Nothing is
+        // used and nothing is credited. Measured as a balance of zero the whole quota read as
+        // consumed, in red, for a customer who had not used a single unit.
+        if (! $credited) {
+            $balance = 0;
+            $purchasedBalance = 0;
         }
 
         $threshold = (int) config('mollie-billing.usage_threshold_percent', 80);
@@ -64,10 +78,10 @@ new class extends Component {
         $purchasedRemaining = WalletUsageService::computePurchasedRemaining($purchasedBalance, $balance);
         $planOnlyBalance = $balance - $purchasedRemaining;
 
-        $planUsed = max(0, $included - $planOnlyBalance);
+        $planUsed = $credited ? max(0, $included - $planOnlyBalance) : 0;
         $purchasedUsed = max(0, $purchasedBalance - $purchasedRemaining);
 
-        $remainingIncluded = max(0, $included - $planUsed);
+        $remainingIncluded = $credited ? max(0, $included - $planUsed) : 0;
         $remainingPurchased = $purchasedRemaining;
 
         // A rollover type keeps what was not used, so its plan balance can exceed one
@@ -101,7 +115,7 @@ new class extends Component {
         $planUsedColor = $isDanger ? 'bg-red-500' : ($isWarning ? 'bg-amber-500' : 'bg-emerald-500');
 
         return compact(
-            'included', 'overage', 'purchasedBalance', 'isTrial',
+            'credited', 'included', 'overage', 'purchasedBalance', 'isTrial',
             'planUsed', 'purchasedUsed', 'remainingIncluded', 'remainingPurchased', 'carriedOver',
             'planUsedWidth', 'remainingIncludedWidth', 'purchasedUsedWidth', 'remainingPurchasedWidth',
             'usedPercent', 'isWarning', 'isDanger', 'planUsedColor',
@@ -117,7 +131,7 @@ new class extends Component {
     class="rounded-lg border border-zinc-200/80 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-white/2"
     dusk="usage-meter-{{ $type }}"
     data-used-percent="{{ $m['usedPercent'] }}"
-    data-state="{{ $m['isDanger'] ? 'danger' : ($m['isWarning'] ? 'warning' : 'ok') }}"
+    data-state="{{ ! $m['credited'] ? 'uncredited' : ($m['isDanger'] ? 'danger' : ($m['isWarning'] ? 'warning' : 'ok')) }}"
 >
     {{-- Header --}}
     <div class="flex items-center justify-between mb-3">
@@ -155,7 +169,12 @@ new class extends Component {
     <div class="mt-2 flex items-center justify-between text-xs tabular-nums">
         {{-- Labelled "Trial" while the quota shown is the prorated trial grant, so the
              number is not read as the plan's full monthly allowance gone missing. --}}
+        @if (! $m['credited'])
+            <span class="text-zinc-400" dusk="usage-meter-{{ $type }}-uncredited">{{-- No amount and no date: during a trial the granted share of a type the trial
+                 began without is 0, and a cancelled subscription has no renewal to promise. --}}{{ __('billing::portal.usage_not_credited') }}</span>
+        @else
         <span class="text-zinc-400" dusk="usage-meter-{{ $type }}-plan">{{ __($m['isTrial'] ? 'billing::portal.usage_trial_remaining' : 'billing::portal.usage_plan_remaining', ['remaining' => number_format($m['remainingIncluded']), 'total' => number_format($m['included'])]) }}@if ($m['carriedOver'] > 0) <span dusk="usage-meter-{{ $type }}-carried-over">{{ __('billing::portal.usage_carried_over', ['count' => number_format($m['carriedOver'])]) }}</span>@endif</span>
+        @endif
         @if ($m['purchasedBalance'] > 0)
             <span class="text-sky-500" dusk="usage-meter-{{ $type }}-purchased">{{ __('billing::portal.usage_purchased_remaining', ['remaining' => number_format($m['remainingPurchased']), 'total' => number_format($m['purchasedBalance'])]) }}</span>
         @endif
