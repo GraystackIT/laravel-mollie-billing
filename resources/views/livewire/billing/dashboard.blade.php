@@ -401,13 +401,14 @@ new class extends Component {
         if ($planCode) {
             foreach ($catalog->includedUsages($planCode, $interval) as $type => $included) {
                 $wallet = $b->getWallet((string) $type);
+                $granted = $b->grantedBillingQuota((string) $type);
                 $usageTypes[] = [
                     'type' => (string) $type,
                     'label' => $catalog->usageTypeName((string) $type),
                     // What was credited, not what the plan lists: a trial gets the
                     // prorated share, and measuring against the full quota rendered
                     // the difference as consumption on a subscription minutes old.
-                    'included' => $b->grantedBillingQuota((string) $type),
+                    'included' => $granted,
                     'trial' => $status === SubscriptionStatus::Trial,
                     'balance' => (int) ($wallet?->balanceInt ?? 0),
                     'purchased_balance' => $wallet !== null
@@ -415,7 +416,8 @@ new class extends Component {
                         : 0,
                     // No wallet yet: the type joined the plan after this period was
                     // credited. Nothing is used and nothing is credited — see the meter.
-                    'credited' => $wallet !== null,
+                    // A quota of 0 never gets a wallet from a credit, so it is not pending.
+                    'credited' => $wallet !== null || $granted <= 0,
                 ];
             }
         }

@@ -86,3 +86,34 @@ it('hands the credited state to the meters of the dashboard and the usage page',
         ->and($usagePage['Emails']['credited'])->toBeFalse()
         ->and($usagePage['Tokens']['credited'])->toBeTrue();
 });
+
+it('shows a zero-quota usage type without a wallet as an empty plan quota, not as awaiting a credit', function (): void {
+    // A quota of 0 is never credited — `credit()` books nothing and creates no wallet — so on a
+    // Local plan, which no renewal webhook ever resets, the wallet appears only with the first
+    // debit. "Not credited yet" promised a credit that never comes, for good.
+    config()->set('mollie-billing-plans.plans.free.intervals.monthly.included_usages', ['Tokens' => 100, 'SMS' => 0]);
+    $billable = uncreditedUsageBillable();
+    MollieBilling::resolveBillableUsing(fn () => $billable);
+    MollieBilling::authUsing(fn (): bool => true);
+
+    expect($billable->getWallet('SMS'))->toBeNull();
+
+    $sms = Livewire::test('mollie-billing::components.usage-meter', ['type' => 'SMS']);
+
+    expect($sms->instance()->data()['credited'])->toBeTrue()
+        ->and($sms->instance()->data()['planUsed'])->toBe(0)
+        ->and($sms->html())->not->toContain('Not credited yet');
+
+    // The same with the props the dashboard and the usage page hand over.
+    $dashboard = collect(Livewire::test('mollie-billing::dashboard')->instance()->dashboardData($billable)['usageTypes'])->keyBy('type');
+    $usagePage = collect(Livewire::test('mollie-billing::usage-history')->instance()->with()['meters'])->keyBy('type');
+
+    expect($dashboard['SMS']['credited'])->toBeTrue()
+        ->and($usagePage['SMS']['credited'])->toBeTrue();
+
+    $propped = Livewire::test('mollie-billing::components.usage-meter', [
+        'type' => 'SMS', 'included' => 0, 'balance' => 0, 'purchasedBalance' => 0, 'trial' => false, 'credited' => false,
+    ]);
+
+    expect($propped->instance()->data()['credited'])->toBeTrue();
+});

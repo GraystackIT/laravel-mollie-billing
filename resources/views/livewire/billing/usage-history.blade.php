@@ -116,12 +116,13 @@ new class extends Component {
                 $availableTypes[$slug] = $label;
 
                 $wallet = $billable->getWallet($slug);
+                $granted = $billable->grantedBillingQuota($slug);
                 $usageMeters[$slug] = [
                     'type' => $slug,
                     'label' => $label,
                     // The granted quota — see the dashboard's meters for why the plan's
                     // period quota is the wrong yardstick during a trial.
-                    'included' => $billable->grantedBillingQuota($slug),
+                    'included' => $granted,
                     'trial' => $isTrial,
                     'balance' => (int) ($wallet?->balanceInt ?? 0),
                     'purchased_balance' => $wallet !== null
@@ -129,7 +130,8 @@ new class extends Component {
                         : 0,
                     // No wallet yet: the type joined the plan after this period was
                     // credited. Nothing is used and nothing is credited — see the meter.
-                    'credited' => $wallet !== null,
+                    // A quota of 0 never gets a wallet from a credit, so it is not pending.
+                    'credited' => $wallet !== null || $granted <= 0,
                 ];
             }
         }

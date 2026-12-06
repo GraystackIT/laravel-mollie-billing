@@ -62,6 +62,13 @@ new class extends Component {
             $credited = $wallet !== null;
         }
 
+        // A quota of 0 is never credited — `credit()` books nothing and creates no wallet, and
+        // a Local plan has no renewal that would — so its missing wallet is no pending credit:
+        // "0 of 0 remaining" is the truth, "not credited yet" promised a credit that never comes.
+        if ($included <= 0) {
+            $credited = true;
+        }
+
         // A type the plan lists but no wallet holds yet — it joined the plan after this period
         // was credited, and the next renewal (or the first debit) creates the wallet. Nothing is
         // used and nothing is credited. Measured as a balance of zero the whole quota read as

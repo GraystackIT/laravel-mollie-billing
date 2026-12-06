@@ -241,11 +241,17 @@ The meters used to read the missing wallet as a balance of zero, so `used = incl
 the whole quota as consumed — red, "0 of 5,000 remaining" — for a customer who had not used one
 unit. `usedBillingQuota()` now answers 0 without a wallet, and the usage meter takes a `credited`
 flag (the dashboard and the usage page pass it; without props it reads the wallet itself) and
-shows "not credited yet, nothing used" in a neutral state instead of a bar — without an amount
+shows "not credited yet, nothing used" under an empty bar instead of the plan line — without an amount
 (a trial's granted share of a type it began without is 0) and without promising a renewal (a
 cancelled subscription will not have one). Crediting the missing
 wallets on the spot was considered and rejected: a grant outside the renewal would need its own
 idempotency, proration and audit trail, and the display was the only thing that was wrong.
+
+A granted quota of **0** is the exception (1.1.3): `credit()` books nothing for it and creates no
+wallet, and a Local plan has no renewal that would, so its wallet appears only with the first
+debit. Shown as "not credited yet" it promised a credit that never comes, for good — the default
+free plan lists two such types. The meter (and the dashboard and the usage page) count a type
+with nothing granted as credited, and it reads "0 of 0 remaining" as it did before 1.1.2.
 
 ### A trial is free, including what is added during it
 
