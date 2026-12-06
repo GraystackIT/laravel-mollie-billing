@@ -47,8 +47,9 @@ it('writes the active_recurring_coupon marker on initial redeem', function (): v
 
     $marker = $billable->fresh()->getBillingSubscriptionMeta()['active_recurring_coupon'] ?? null;
 
-    // 3 monthly periods × 30d + 1d buffer = 91 days from now.
-    $expectedValidUntil = BillingTime::nowUtc()->copy()->addDays(91);
+    // 3 monthly periods on the billing day, ending the day before the fourth charge
+    // (calendar months since 17 November 2026, no longer `3 × 30 + 1` days).
+    $expectedValidUntil = BillingTime::nowUtc()->copy()->addMonthsNoOverflow(3)->subDay();
 
     expect($marker)->not->toBeNull()
         ->and($marker['coupon_id'])->toBe($coupon->id)

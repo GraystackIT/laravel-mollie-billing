@@ -132,11 +132,11 @@ it('defers the Mollie start date past a 100% Recurring coupon instead of chargin
     $startDateProp->setAccessible(true);
 
     // Mollie rejects a 0-EUR subscription, so the full price is sent — but the
-    // first charge is deferred past the coupon's lifetime (3 × 30 + 1 days,
-    // + 1 day) instead of one month from now.
+    // first charge is deferred to the cycle date three calendar months on, past the
+    // coupon's lifetime, instead of one month from now.
     expect($amountProp->getValue($captured)->value)->toBe('11.90');
     expect((string) $startDateProp->getValue($captured))
-        ->toBe(BillingTime::nowUtc()->addDays(92)->toDateString());
+        ->toBe(BillingTime::nowUtc()->addMonthsNoOverflow(3)->toDateString());
 
     $marker = $billable->fresh()->getBillingSubscriptionMeta()['active_recurring_coupon'] ?? null;
     expect($marker)->not->toBeNull()

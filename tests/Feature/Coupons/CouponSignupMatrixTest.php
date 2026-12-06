@@ -528,11 +528,12 @@ it('Recurring at 100% at signup: defers the first Mollie charge past the coupon,
 
     paySignup();
 
-    // Full price (Mollie rejects 0), but not charged until the coupon is spent:
-    // 3 × 30 + 1 days of validity, + 1 day.
+    // Full price (Mollie rejects 0), but not charged until the coupon is spent: the first
+    // charge is the cycle date three calendar months on (17 November 2026; it used to be
+    // `3 × 30 + 2` days, which only matched on days where three months are 92 days long).
     expect(SignupMollieRecorder::lastSubscription()['amount'])->toBe('23.80')
         ->and(SignupMollieRecorder::lastSubscription()['start_date'])
-        ->toBe(BillingTime::nowUtc()->addDays(92)->toDateString());
+        ->toBe(BillingTime::nowUtc()->addMonthsNoOverflow(3)->toDateString());
 
     // The charge Mollie eventually makes lands after the window — full price.
     $this->travel(93)->days();
