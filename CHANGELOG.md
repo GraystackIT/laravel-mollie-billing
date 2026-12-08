@@ -6,6 +6,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-08
+
+### Added
+
+- **Addons booked in a quantity.** An addon with `quantity` in the catalog (`['min' => 1, 'max' => null]`)
+  is booked any number of times — "extra register × 3" — in the checkout, on the portal's addons page
+  (a stepper with the prorata due now) and in the admin's subscription tab, and moved later, up or
+  down. More units are charged pro rata and PATCHed to Mollie, fewer are credited per unit, and the
+  renewal bills every unit. The quantity is stored in `subscription_meta.addon_quantities` (only
+  above 1); `active_addon_codes` stays the answer to "is it active". No migration.
+- **Capacities.** A plan declares what it includes (`included_capacities`, e.g. 3 registers), an
+  addon what each unit grants (`grants_capacity`), and `capacities` names them. Read with
+  `$billable->getBillingCapacity('registers')`, `hasBillingCapacityFor('registers', $inUse)`,
+  `getBillingCapacities()` or `MollieBilling::capacity('registers')`; the portal and the admin show
+  the breakdown. The package knows capacities, not usage — the app counts what is in use.
+- `SetAddonQuantity` service, `HasBilling::setBillingAddonQuantity()`, an optional `$quantity` on
+  `EnableAddon` / `enableBillingAddon()`, the event `AddonQuantityChanged` (also announced when a
+  plan change paid through the webhook moves a quantity), and `AddonQuantityOutOfRangeException`.
+- `AddonQuantityCatalogInterface` — a separate interface, so a catalog of your own keeps compiling;
+  without it every addon stays the on/off switch it was. `billing:check-config` validates the new
+  keys.
+- Addon sets accept a `code => quantity` map wherever they accepted a list of codes; a list keeps
+  the quantities held.
+
+### Fixed
+
+- **A plan waiver is placed on the lines it names in their order** (the plan first, then each
+  granted addon, each only up to the units the gift included) instead of being spread over
+  them. Removing addons bought next to a gifted one credited only a fraction of what was paid.
+  New waiver lines carry `applies_to_quantities`.
+- **A new Mollie subscription carries `addon_codes` and `extra_seats` in its metadata**, so a
+  renewal Mollie prepared before the first change can be reconciled by `SupersededRenewalRefund`.
+- Withdrawing a scheduled change restores Mollie at the quantities held; a scheduled change is
+  checked against the catalog's range and the past-due rules when it is scheduled, not refused on
+  the night it is due.
+
+### Upgrade notes
+
+- `billing:check-config` now refuses an addon code that is a number (`'0'`, `'42'`): PHP turns
+  such keys into integers, and a quantity map keyed that way is indistinguishable from a list.
+- An implementation of `Billable` without `HasBilling` must read
+  `subscription_meta.addon_quantities` in `getBillingAddonQuantity()` to bill a quantity booked
+  on the addons page (see the contract's docblock).
+
+
 ## [1.1.3] - 2026-12-06
 
 ### Fixed
