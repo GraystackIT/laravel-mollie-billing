@@ -185,6 +185,13 @@ final class BillingAuditMap
             Events\AddonDisabled::class => self::make('addon_disabled', AuditCategory::Subscription,
                 fn (Events\AddonDisabled $e): array => ['addon' => $e->addonCode]),
 
+            Events\AddonQuantityChanged::class => self::make('addon_quantity_changed', AuditCategory::Subscription,
+                fn (Events\AddonQuantityChanged $e): array => [
+                    'addon' => $e->addonCode,
+                    'old_quantity' => $e->previousQuantity,
+                    'new_quantity' => $e->newQuantity,
+                ]),
+
             // ---------------------------------------------------------------
             // Payments
             // ---------------------------------------------------------------

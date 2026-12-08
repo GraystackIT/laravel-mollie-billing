@@ -7,6 +7,7 @@ namespace GraystackIT\MollieBilling\Services\Billing;
 use GraystackIT\MollieBilling\Contracts\Billable;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 use Carbon\Carbon;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingRoute;
 use GraystackIT\MollieBilling\Enums\SubscriptionInterval;
 use GraystackIT\MollieBilling\Enums\SubscriptionSource;
@@ -55,7 +56,7 @@ class CreateSubscription
     }
 
     /**
-     * @param  array{plan_code:string,interval:string,addon_codes?:array<int,string>,extra_seats?:int,recurring_discount_net?:int,mandate_id?:string,trial_days?:int,trial_ends_at?:\Carbon\CarbonInterface,paid_period_ends_at?:\Carbon\CarbonInterface,activating_payment_id?:string}  $spec
+     * @param  array{plan_code:string,interval:string,addon_codes?:array<int,string>,addon_quantities?:array<string,int>,extra_seats?:int,recurring_discount_net?:int,mandate_id?:string,trial_days?:int,trial_ends_at?:\Carbon\CarbonInterface,paid_period_ends_at?:\Carbon\CarbonInterface,activating_payment_id?:string}  $spec
      *         `trial_days` is set exclusively by the trial-activation webhook path.
      *         When present and > 0, the Mollie subscription's startDate is pushed
      *         out to `now + trial_days` (no charge during the trial), the local
@@ -79,7 +80,8 @@ class CreateSubscription
         /** @var Model&Billable $billable */
         $planCode = $spec['plan_code'];
         $interval = $spec['interval'];
-        $addonCodes = $spec['addon_codes'] ?? [];
+        // Codes, or code => quantity once the checkout booked an addon more than once.
+        $addonCodes = AddonQuantities::withQuantities((array) ($spec['addon_codes'] ?? []), $spec['addon_quantities'] ?? null);
         $extraSeats = (int) ($spec['extra_seats'] ?? 0);
         $recurringDiscountNet = max(0, (int) ($spec['recurring_discount_net'] ?? 0));
         $trialDays = max(0, (int) ($spec['trial_days'] ?? 0));
@@ -188,6 +190,14 @@ class CreateSubscription
                 'billable_id' => (string) $billable->getKey(),
                 'plan_code' => $planCode,
                 'interval' => $interval,
+                // The configuration the subscription bills, as MollieSubscriptionPatcher
+                // writes it on every PATCH. Without it a renewal Mollie prepared before the
+                // first change carried nothing to compare: SupersededRenewalRefund could not
+                // tell that it was created for five registers and collected after the move
+                // to two, and the 30.00 too much stayed collected.
+                'addon_codes' => AddonQuantities::codes($addonCodes),
+                'extra_seats' => max(0, $extraSeats),
+                ...(AddonQuantities::aboveOne($addonCodes) !== [] ? ['addon_quantities' => AddonQuantities::aboveOne($addonCodes)] : []),
             ],
             webhookUrl: route(BillingRoute::webhook()),
         ));
@@ -202,6 +212,7 @@ class CreateSubscription
         // precisely so the start date below can be deferred past the free periods.
         $meta = SubscriptionMetaHygiene::withoutDunningEpisode($billable->getBillingSubscriptionMeta());
         $meta['seat_count'] = $totalSeats;
+        $meta = AddonQuantities::writeToMeta($meta, $addonCodes);
         $meta['mollie_subscription_id'] = (string) ($subscription->id ?? '');
 
         // Which payment this subscription was bought with — written in the same save
@@ -241,7 +252,7 @@ class CreateSubscription
             'subscription_status' => $isTrial ? SubscriptionStatus::Trial : SubscriptionStatus::Active,
             'subscription_plan_code' => $planCode,
             'subscription_interval' => SubscriptionInterval::from($interval),
-            'active_addon_codes' => $addonCodes,
+            'active_addon_codes' => AddonQuantities::codes($addonCodes),
             'subscription_meta' => $meta,
             'subscription_period_starts_at' => $periodStartsAt,
             'subscription_ends_at' => null,

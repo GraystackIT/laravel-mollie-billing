@@ -124,6 +124,12 @@ return [
             'source' => 'Quelle',
             'seats' => 'Plätze',
             'addons' => 'Zusatzoptionen',
+            'capacities' => 'Kapazitäten',
+            'addon_quantities_title' => 'Add-on-Mengen',
+            'addon_quantities_description' => 'Ein mengenfähiges Add-on mit anderer Menge buchen. Der Unterschied wird anteilig verrechnet und der wiederkehrende Betrag bei Mollie angepasst – genau wie bei einer Änderung durch den Kunden; 0 entfernt das Add-on.',
+            'addon_quantity_held' => 'Gebucht: :held · erlaubt: :range',
+            'addon_quantity_apply' => 'Übernehmen',
+            'addon_quantity_confirm' => 'Menge ändern? Der Unterschied wird sofort berechnet oder gutgeschrieben.',
             'trial_ends' => 'Testphase endet',
             'subscription_ends' => 'Abonnement endet',
 
@@ -202,6 +208,8 @@ return [
             ],
 
             'flash' => [
+                'addon_quantity_set' => ':addon ist jetzt :quantity Mal gebucht.',
+                'addon_quantity_invalid' => 'Bitte eine ganze Zahl ab 0 eingeben.',
                 'pick_trial_date' => 'Bitte ein Enddatum für die Testphase wählen.',
                 'trial_date_invalid' => 'Das ist kein gültiges Datum.',
                 'trial_date_past' => 'Bitte ein Datum in der Zukunft wählen — ein vergangenes Datum würde nichts ändern.',

@@ -7,6 +7,7 @@ namespace GraystackIT\MollieBilling\Services\Billing;
 use GraystackIT\MollieBilling\Contracts\Billable;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 use GraystackIT\MollieBilling\Services\Vat\VatCalculationService;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingMoney;
 use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\ChargeDeferral;
@@ -100,7 +101,9 @@ class MollieSubscriptionPatcher
 
         $extraSeats = max(0, $intent->newSeats - $this->catalog->includedSeats($intent->newPlan));
         $totalSeats = $this->catalog->includedSeats($intent->newPlan) + $extraSeats;
-        $newAddons = array_keys($intent->newAddons);
+        // The quantities travel on: priced from the codes alone, 5 extra registers were
+        // PATCHed as the billable's current quantity, not as the 5 the change asked for.
+        $newAddonQuantities = AddonQuantities::resolve($billable, $intent->newAddons);
 
         // Cancel only when the whole target configuration bills nothing — not merely when
         // the plan's own base and seat prices are zero. `isFreePlan()` answers yes for a
@@ -115,7 +118,7 @@ class MollieSubscriptionPatcher
             $intent->newPlan,
             $intent->newInterval,
             $totalSeats,
-            $newAddons,
+            $newAddonQuantities,
         );
 
         if ($targetNet <= 0) {
@@ -142,7 +145,8 @@ class MollieSubscriptionPatcher
                 // plan line, and the billable may still carry the old plan here.
                 'plan_code' => $intent->newPlan,
                 'interval' => $intent->newInterval,
-                'addon_codes' => $newAddons,
+                // code => quantity, for the same reason: the quantities moved TO.
+                'addon_codes' => $newAddonQuantities,
                 'seats' => $totalSeats,
             ], $this->chargeDayForIntent($billable, $intent, $marker));
         }
@@ -158,7 +162,7 @@ class MollieSubscriptionPatcher
                 billable: $billable,
                 planCode: $intent->newPlan,
                 interval: $intent->newInterval,
-                addons: $newAddons,
+                addons: $newAddonQuantities,
                 extraSeats: $extraSeats,
                 intervalChanged: $intent->currentInterval !== $intent->newInterval,
                 couponDiscountNet: $couponDiscountNet,
@@ -645,9 +649,16 @@ class MollieSubscriptionPatcher
             'billable_id' => (string) $billable->getKey(),
             'plan_code' => $planCode,
             'interval' => $interval,
-            'addon_codes' => $addons,
+            'addon_codes' => AddonQuantities::codes($addons),
             'extra_seats' => $extraSeats,
         ];
+
+        // Only quantities above 1, and only when there are any: the metadata of every
+        // subscription without a quantifiable addon stays exactly what it was.
+        $quantities = array_filter(AddonQuantities::resolve($billable, $addons), static fn (int $q): bool => $q > 1);
+        if ($quantities !== []) {
+            $metadata['addon_quantities'] = $quantities;
+        }
 
         $mollieInterval = $interval === 'yearly' ? '12 months' : '1 month';
 

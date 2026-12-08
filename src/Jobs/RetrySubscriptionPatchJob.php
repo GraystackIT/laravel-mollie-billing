@@ -262,10 +262,13 @@ class RetrySubscriptionPatchJob implements ShouldQueue, ShouldBeUnique
             return false;
         }
 
-        $live = $billable->getActiveBillingAddonCodes();
-        $wanted = array_keys($intent->newAddons);
-        sort($live);
-        sort($wanted);
+        // Code => quantity, not codes: the PATCH prices the intent's quantities, and a
+        // retry for five registers is stale once the customer has moved to three — run
+        // anyway, it set Mollie back to five and cleared the marker that would notice.
+        $live = \GraystackIT\MollieBilling\Support\AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes());
+        $wanted = \GraystackIT\MollieBilling\Support\AddonQuantities::resolve(null, $intent->newAddons);
+        ksort($live);
+        ksort($wanted);
 
         return $live === $wanted;
     }

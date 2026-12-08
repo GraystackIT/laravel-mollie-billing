@@ -210,6 +210,7 @@ class PendingFirstPayment
             'plan_code' => $metadata[$prefix.'plan_code'] ?? '',
             'interval' => $metadata[$prefix.'interval'] ?? '',
             'addon_codes' => $metadata[$prefix.'addon_codes'] ?? [],
+            'addon_quantities' => $metadata[$prefix.'addon_quantities'] ?? [],
             'extra_seats' => $metadata[$prefix.'extra_seats'] ?? 0,
             'upgrade_from_local' => $metadata[$prefix.'upgrade_from_local'] ?? false,
             'keep_grant' => $metadata['keep_grant'] ?? false,
@@ -250,6 +251,16 @@ class PendingFirstPayment
             'plan_code' => (string) ($order['plan_code'] ?? ''),
             'interval' => (string) ($order['interval'] ?? ''),
             'addon_codes' => array_values(array_unique($addons)),
+            // An authorisation is €0 whatever it buys, so the amount cannot tell 2 extra
+            // registers from 5 — the quantities have to be part of the order.
+            'addon_quantities' => (static function (mixed $quantities): array {
+                $quantities = is_array($quantities) && ! array_is_list($quantities)
+                    ? \GraystackIT\MollieBilling\Support\AddonQuantities::aboveOne($quantities)
+                    : [];
+                ksort($quantities);
+
+                return $quantities;
+            })($order['addon_quantities'] ?? []),
             'extra_seats' => max(0, (int) ($order['extra_seats'] ?? 0)),
             'upgrade_from_local' => (bool) ($order['upgrade_from_local'] ?? false),
             'keep_grant' => (bool) ($order['keep_grant'] ?? false),

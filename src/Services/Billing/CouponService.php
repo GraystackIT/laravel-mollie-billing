@@ -522,7 +522,8 @@ class CouponService
 
         $planCode = $context['planCode'] ?? null;
         $interval = $context['interval'] ?? null;
-        $addonCodes = (array) ($context['addonCodes'] ?? []);
+        // Codes only — a checkout may hand over code => quantity.
+        $addonCodes = \GraystackIT\MollieBilling\Support\AddonQuantities::codes((array) ($context['addonCodes'] ?? []));
         $orderAmount = (int) ($context['orderAmountNet'] ?? 0);
         $existingCouponIds = (array) ($context['existingCouponIds'] ?? []);
 
@@ -634,6 +635,19 @@ class CouponService
             $grantedAddons = (array) ($coupon->grant_addon_codes ?? []);
             foreach ($addonCodes as $addon) {
                 if (! in_array($addon, $grantedAddons, true)) {
+                    throw new InvalidCouponException($billable, $code, 'grant_addons_exceeded');
+                }
+            }
+
+            // A grant includes one unit of each addon it names. More units of one are an
+            // extra like any other: redeemed, the Local subscription was activated at one
+            // unit while the order — and the total shown — had named five.
+            $ordered = \GraystackIT\MollieBilling\Support\AddonQuantities::withQuantities(
+                (array) ($context['addonCodes'] ?? []),
+                $context['addonQuantities'] ?? null,
+            );
+            foreach ($ordered as $quantity) {
+                if ($quantity > 1) {
                     throw new InvalidCouponException($billable, $code, 'grant_addons_exceeded');
                 }
             }

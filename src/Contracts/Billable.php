@@ -85,6 +85,14 @@ interface Billable
     public function isBillingSeatAvailable(int $count = 1): bool;
 
     // Addons
+    /**
+     * The quantity of an active addon; 0 when it is not active. The package stores what is
+     * booked in `subscription_meta.addon_quantities` (only above 1) and every list-based
+     * read — renewals, resubscribe, the refund of a superseded renewal — prices through
+     * this method. An implementation without `HasBilling` must read that key (see
+     * `HasBilling::getBillingAddonQuantity()`), or a quantity booked on the addons page is
+     * billed at one unit on the next renewal.
+     */
     public function getBillingAddonQuantity(string $addonCode): int;
 
     // Overage policy

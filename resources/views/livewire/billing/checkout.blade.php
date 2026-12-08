@@ -53,6 +53,8 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
     // Step 3: addons + seats
     /** @var array<int,string> */
     public array $addon_codes = [];
+    /** @var array<string,int> quantity per quantifiable addon — 1 where none is named */
+    public array $addon_quantities = [];
     public int $extra_seats = 0;
 
     // Step 4: coupon
@@ -379,6 +381,10 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             $this->addon_codes = array_values((array) $draft['addon_codes']);
         }
 
+        if (isset($draft['addon_quantities'])) {
+            $this->addon_quantities = (array) $draft['addon_quantities'];
+        }
+
         if (isset($draft['extra_seats'])) {
             $this->extra_seats = (int) $draft['extra_seats'];
         }
@@ -548,6 +554,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             'plan_code' => $this->plan_code,
             'interval' => $this->interval,
             'addon_codes' => $this->addon_codes,
+            'addon_quantities' => $this->selectedAddonQuantities(),
             'extra_seats' => $this->extra_seats,
             'coupon_code' => $this->applied_coupon['code'] ?? null,
             'custom_data' => $this->customData,
@@ -625,6 +632,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
                 'planCode' => $this->plan_code,
                 'interval' => $this->interval,
                 'addonCodes' => $this->addon_codes,
+                'addonQuantities' => $this->selectedAddonQuantities(),
                 'extraSeats' => $this->extra_seats,
                 'orderAmountNet' => $this->subtotalNet(),
                 'allowed_types' => [
@@ -1199,11 +1207,81 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             if (! isset($addons[$code])) {
                 continue;
             }
-            $net += (int) ($addons[$code]['intervals'][$this->interval]['price_net'] ?? 0);
+            $net += (int) ($addons[$code]['intervals'][$this->interval]['price_net'] ?? 0) * $this->addonQuantity((string) $code);
             $net += $this->addonSeatsNet((string) $code);
         }
 
         return $net;
+    }
+
+    /**
+     * The quantity an addon is ordered at: the one chosen for a quantifiable addon,
+     * within its range — 1 for every other.
+     */
+    public function addonQuantity(string $addonCode): int
+    {
+        $catalog = app(SubscriptionCatalogInterface::class);
+
+        if (! \GraystackIT\MollieBilling\Support\AddonQuantities::isQuantifiable($catalog, $addonCode)) {
+            return 1;
+        }
+
+        $min = \GraystackIT\MollieBilling\Support\AddonQuantities::min($catalog, $addonCode);
+        $max = \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalog, $addonCode);
+        $chosen = (int) ($this->addon_quantities[$addonCode] ?? $min);
+
+        return max($min, $max === null ? $chosen : min($max, $chosen));
+    }
+
+    public function incrementAddonQuantity(string $addonCode): void
+    {
+        $this->addon_quantities[$addonCode] = $this->addonQuantity($addonCode) + 1;
+        $this->addon_quantities[$addonCode] = $this->addonQuantity($addonCode);
+        $this->afterAddonQuantityChanged($addonCode);
+    }
+
+    public function decrementAddonQuantity(string $addonCode): void
+    {
+        $this->addon_quantities[$addonCode] = $this->addonQuantity($addonCode) - 1;
+        $this->addon_quantities[$addonCode] = $this->addonQuantity($addonCode);
+        $this->afterAddonQuantityChanged($addonCode);
+    }
+
+    public function updatedAddonQuantities(mixed $value, string $addonCode): void
+    {
+        $this->addon_quantities[$addonCode] = $this->addonQuantity($addonCode);
+        $this->afterAddonQuantityChanged($addonCode);
+    }
+
+    /** Choosing a quantity is choosing the addon. */
+    private function afterAddonQuantityChanged(string $addonCode): void
+    {
+        // A method call fires no `updated()` hook: without this the draft kept neither the
+        // quantity nor the tick, and a reload reopened the checkout at the minimum.
+        $this->draftDirty = true;
+
+        if (! in_array($addonCode, $this->addon_codes, true)) {
+            $this->addon_codes[] = $addonCode;
+        }
+    }
+
+    /**
+     * Quantities above 1 of the addons that are ticked — what the order carries next to
+     * the codes.
+     *
+     * @return array<string, int>
+     */
+    public function selectedAddonQuantities(): array
+    {
+        $out = [];
+        foreach ($this->addon_codes as $code) {
+            $quantity = $this->addonQuantity((string) $code);
+            if ($quantity > 1) {
+                $out[(string) $code] = $quantity;
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -1262,7 +1340,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             if (! isset($addons[$code])) {
                 continue;
             }
-            $lines[] = (int) ($addons[$code]['intervals'][$this->interval]['price_net'] ?? 0);
+            $lines[] = (int) ($addons[$code]['intervals'][$this->interval]['price_net'] ?? 0) * $this->addonQuantity((string) $code);
 
             // Its own line, as on the invoice (`addon_seats`).
             $addonSeatsNet = $this->addonSeatsNet((string) $code);
@@ -1567,6 +1645,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
                 'planCode' => $this->plan_code,
                 'interval' => $this->interval,
                 'addonCodes' => $this->addon_codes,
+                'addonQuantities' => $this->selectedAddonQuantities(),
                 'extraSeats' => $this->extra_seats,
                 'orderAmountNet' => $this->subtotalNet(),
                 'allowed_types' => [
@@ -1656,6 +1735,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             'plan_code' => (string) $this->plan_code,
             'interval' => (string) $this->interval,
             'addon_codes' => $this->addon_codes,
+            'addon_quantities' => $this->selectedAddonQuantities(),
             'extra_seats' => (int) $this->extra_seats,
             'coupon_code' => $coupon !== null ? (string) $coupon : null,
             'amount_gross' => $amountGross,
@@ -1688,6 +1768,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             'planCode' => $this->plan_code,
             'interval' => $this->interval,
             'addonCodes' => $this->addon_codes,
+            'addonQuantities' => $this->selectedAddonQuantities(),
             'orderAmountNet' => $this->subtotalNet(),
             'trial_starting' => $this->trialApplies($this->plan_code, $this->interval),
             'allowed_types' => [
@@ -1716,6 +1797,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
                 'planCode' => $this->plan_code,
                 'interval' => $this->interval,
                 'addonCodes' => $this->addon_codes,
+                'addonQuantities' => $this->selectedAddonQuantities(),
                 'extraSeats' => $this->extra_seats,
                 'orderAmountNet' => $this->subtotalNet(),
                 'allowed_types' => [
@@ -2097,6 +2179,8 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
         $this->validate([
             'addon_codes' => ['array'],
             'addon_codes.*' => ['string', 'in:' . ($allowed === [] ? 'none' : implode(',', $allowed))],
+            'addon_quantities' => ['array'],
+            'addon_quantities.*' => ['integer', 'min:1'],
             'extra_seats' => ['integer', 'min:0', 'max:100'],
         ]);
 
@@ -2365,6 +2449,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
                     'plan_code' => $this->plan_code,
                     'interval' => $this->interval,
                     'addon_codes' => $this->addon_codes,
+                    'addon_quantities' => $this->selectedAddonQuantities(),
                     'extra_seats' => $this->extra_seats,
                     'coupon_code' => $this->applied_coupon['code'] ?? null,
                     'amount_gross' => $amountGross,

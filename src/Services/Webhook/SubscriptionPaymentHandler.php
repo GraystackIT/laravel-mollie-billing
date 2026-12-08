@@ -278,6 +278,7 @@ class SubscriptionPaymentHandler
             // alone while crediting the paid extras in full (ProrataComposer::paidLineNet).
             if (\GraystackIT\MollieBilling\Services\Billing\PlanWaiver::isWaiver($marker)) {
                 $line['applies_to'] = \GraystackIT\MollieBilling\Services\Billing\PlanWaiver::appliesTo($marker, $addonCodes);
+                $line['applies_to_quantities'] = \GraystackIT\MollieBilling\Services\Billing\PlanWaiver::grantedAddons($marker);
 
                 try {
                     $line['label'] = 'Plan free until '.Carbon::parse((string) $marker['valid_until'])->utc()->toDateString();

@@ -467,6 +467,30 @@ class MollieBilling
         return app(FeatureAccess::class);
     }
 
+    /**
+     * How much of a capacity a billable holds: what its plan includes plus what its
+     * quantifiable addons grant (e.g. 3 registers + 2 × "extra register" = 5). Without a
+     * billable, the one the current request resolves to; 0 when there is none.
+     */
+    public static function capacity(string $capacityKey, ?Billable $billable = null): int
+    {
+        $billable ??= request() !== null ? self::resolveBillable(request()) : null;
+
+        // The same answer as HasBilling::getBillingCapacity(): without a plan there is no
+        // subscription, and what addons once granted is gone with it.
+        if ($billable === null || (string) ($billable->getBillingSubscriptionPlanCode() ?? '') === '') {
+            return 0;
+        }
+
+        return \GraystackIT\MollieBilling\Support\AddonQuantities::capacity(
+            app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class),
+            $billable,
+            (string) ($billable->getBillingSubscriptionPlanCode() ?? ''),
+            $billable->getActiveBillingAddonCodes(),
+            $capacityKey,
+        );
+    }
+
     public static function coupons(): CouponService
     {
         return app(CouponService::class);

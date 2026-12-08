@@ -8,6 +8,7 @@ use GraystackIT\MollieBilling\Contracts\Billable;
 use GraystackIT\MollieBilling\Enums\RefundReasonCode;
 use GraystackIT\MollieBilling\Enums\SubscriptionSource;
 use GraystackIT\MollieBilling\Models\BillingInvoice;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\MollieBilling;
 use GraystackIT\MollieBilling\Notifications\AdminPlanChangeFailedNotification;
 use Illuminate\Database\Eloquent\Model;
@@ -149,10 +150,10 @@ class SupersededRenewalRefund
 
         $extraNow = (int) $billable->getExtraBillingSeats();
         $extraThen = array_key_exists('extra_seats', $metadata) ? (int) $metadata['extra_seats'] : $extraNow;
-        $addonsNow = array_values(array_map('strval', $billable->getActiveBillingAddonCodes()));
-        $addonsThen = array_key_exists('addon_codes', $metadata)
-            ? array_values(array_map('strval', (array) $metadata['addon_codes']))
-            : $addonsNow;
+        // code => quantity on both sides: one more register is as much an addition as a
+        // new addon.
+        $addonsNow = $this->addonsNow($billable);
+        $addonsThen = $this->addonsThen($metadata) ?? $addonsNow;
         $seatsThen = $catalog->includedSeats($plan) + $extraThen;
 
         $components = [];
@@ -175,8 +176,8 @@ class SupersededRenewalRefund
             // How many of the line's units the payment did not know about.
             $added = match (true) {
                 $kind === 'seats' => $extraNow - $extraThen,
-                $kind === 'addon' && $code !== null => in_array($code, $addonsThen, true) ? 0 : $quantity,
-                $kind === 'addon_seats' && $code !== null => in_array($code, $addonsThen, true)
+                $kind === 'addon' && $code !== null => $quantity - ($addonsThen[$code] ?? 0),
+                $kind === 'addon_seats' && $code !== null => isset($addonsThen[$code])
                     ? $quantity - \GraystackIT\MollieBilling\Support\SubscriptionAmount::addonChargedSeats($catalog, $code, $plan, $interval, $seatsThen)
                     : $quantity,
                 default => 0,
@@ -279,16 +280,46 @@ class SupersededRenewalRefund
             return true;
         }
 
-        if (array_key_exists('addon_codes', $metadata)) {
-            $createdFor = array_values(array_map('strval', (array) $metadata['addon_codes']));
-            $live = array_values($billable->getActiveBillingAddonCodes());
-            sort($createdFor);
-            sort($live);
+        $createdFor = $this->addonsThen($metadata);
+
+        if ($createdFor !== null) {
+            $live = $this->addonsNow($billable);
+            ksort($createdFor);
+            ksort($live);
 
             return $createdFor !== $live;
         }
 
         return false;
+    }
+
+    /**
+     * The addons the billable holds, code => quantity.
+     *
+     * @return array<string, int>
+     */
+    private function addonsNow(Billable $billable): array
+    {
+        return AddonQuantities::resolve($billable, array_values(array_map('strval', $billable->getActiveBillingAddonCodes())));
+    }
+
+    /**
+     * The addons the payment was created for, code => quantity — null when its metadata
+     * does not say. `addon_quantities` is only present when a quantity was above 1.
+     *
+     * @param  array<string, mixed>  $metadata
+     * @return array<string, int>|null
+     */
+    private function addonsThen(array $metadata): ?array
+    {
+        if (! array_key_exists('addon_codes', $metadata)) {
+            return null;
+        }
+
+        return AddonQuantities::resolve(null, AddonQuantities::withQuantities(
+            (array) $metadata['addon_codes'],
+            $metadata['addon_quantities'] ?? null,
+        ));
     }
 
     private function refund(Billable $billable, BillingInvoice $invoice, ?int $amountNet, string $reasonText): void

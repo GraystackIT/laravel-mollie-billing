@@ -9,6 +9,7 @@ use Carbon\CarbonInterface;
 use GraystackIT\MollieBilling\Contracts\Billable;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 use GraystackIT\MollieBilling\Models\Coupon;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\Concerns\MutatesBillingMeta;
 use GraystackIT\MollieBilling\Support\SubscriptionAmount;
@@ -90,7 +91,7 @@ class PlanWaiver
     {
         $keys = ['plan'];
 
-        foreach (array_intersect(array_map('strval', (array) ($marker['addon_codes'] ?? [])), $activeAddons) as $code) {
+        foreach (array_intersect(array_map('strval', (array) ($marker['addon_codes'] ?? [])), AddonQuantities::codes($activeAddons)) as $code) {
             $keys[] = 'addon:'.$code;
             $keys[] = 'addon_seats:'.$code;
         }
@@ -117,11 +118,28 @@ class PlanWaiver
     }
 
     /**
-     * What the waiver takes off a recurring charge of this configuration: the plan's base
-     * price plus the granted addons that are still active.
+     * The addons a waiver covers, code => quantity: the gift's addons, at the quantity
+     * the gift included (`addon_quantities` on the marker, only above 1).
      *
-     * @param  array<int, string>  $grantedAddons  addons the gift itself included
-     * @param  array<int, string>  $activeAddons
+     * @param  array<string, mixed>  $marker
+     * @return array<string, int>
+     */
+    public static function grantedAddons(array $marker): array
+    {
+        return AddonQuantities::resolve(null, AddonQuantities::withQuantities(
+            (array) ($marker['addon_codes'] ?? []),
+            $marker['addon_quantities'] ?? null,
+        ));
+    }
+
+    /**
+     * What the waiver takes off a recurring charge of this configuration: the plan's base
+     * price plus the granted addons that are still active — each at most at the quantity
+     * the gift included. Units bought on top of a granted addon are paid.
+     *
+     * @param  array<int|string, mixed>  $grantedAddons  addons the gift itself included: a
+     *                                                   list (1 each) or code => quantity
+     * @param  array<int|string, mixed>  $activeAddons  list (quantities held) or code => quantity
      */
     public function waivedNet(
         Billable $billable,
@@ -135,7 +153,12 @@ class PlanWaiver
             return 0;
         }
 
-        $stillGranted = array_values(array_intersect($grantedAddons, $activeAddons));
+        $granted = AddonQuantities::resolve(null, $grantedAddons);
+        $active = AddonQuantities::resolve($billable, $activeAddons);
+        $stillGranted = [];
+        foreach (array_intersect_key($granted, $active) as $code => $quantity) {
+            $stillGranted[$code] = min($quantity, $active[$code]);
+        }
 
         // Measured as a difference so that whatever a granted addon costs — including a
         // per-seat component — is covered, while the plan's own extra seats are not.
@@ -156,7 +179,7 @@ class PlanWaiver
      * configuration the billable is about to move to passes the target.
      *
      * @param  array<string, mixed>  $marker
-     * @param  array<int, string>|null  $addonCodes
+     * @param  array<int|string, mixed>|null  $addonCodes  list (quantities held) or code => quantity
      */
     public function ceiling(
         Billable $billable,
@@ -178,7 +201,7 @@ class PlanWaiver
                 $planCode,
                 $interval,
                 $seats,
-                array_map('strval', (array) ($marker['addon_codes'] ?? [])),
+                self::grantedAddons($marker),
                 $addonCodes,
             ),
         );
@@ -192,7 +215,7 @@ class PlanWaiver
      * date is derived the way a recurring coupon's is (`N × interval days + 1`), and the
      * count is enforced as well — see `CouponService::isMarkerStillRedeemable()`.
      *
-     * @param  array<int, string>  $grantedAddons
+     * @param  array<int|string, mixed>  $grantedAddons  list (1 each) or code => quantity
      */
     public function grant(
         Billable $billable,
@@ -253,7 +276,10 @@ class PlanWaiver
             'first_applied_at' => $now->toIso8601String(),
             'plan_code' => $planCode,
             'interval' => $interval,
-            'addon_codes' => array_values($grantedAddons),
+            'addon_codes' => AddonQuantities::codes($grantedAddons),
+            // Only when the gift included more than one unit of an addon; absent, every
+            // granted addon is one unit.
+            ...(AddonQuantities::aboveOne($grantedAddons) !== [] ? ['addon_quantities' => AddonQuantities::aboveOne($grantedAddons)] : []),
             'on_expiry' => self::normalizeOnExpiry($onExpiry),
             // Null: the date alone ends it. A number: that many discounted renewals.
             'max_applications' => $until === null ? ($periods ?? 1) : $periods,

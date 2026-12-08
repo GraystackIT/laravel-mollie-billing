@@ -21,6 +21,7 @@ use GraystackIT\MollieBilling\Services\Billing\InvoiceService;
 use GraystackIT\MollieBilling\Services\Billing\MollieSubscriptionPatcher;
 use GraystackIT\MollieBilling\Services\Billing\PlanChangeIntent;
 use GraystackIT\MollieBilling\Services\Wallet\WalletPlanChangeAdjuster;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\Concerns\MutatesBillingMeta;
 use GraystackIT\MollieBilling\Support\ProrataLine;
@@ -691,6 +692,7 @@ class ProrataChargeHandler
                 'interval' => $billable->getBillingSubscriptionInterval(),
                 'seats' => $billable->getBillingSeatCount(),
                 'addons' => array_values($billable->getActiveBillingAddonCodes()),
+                'addon_quantities' => AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes()),
             ];
 
             if ($intentData !== null) {
@@ -738,10 +740,13 @@ class ProrataChargeHandler
                             'after' => [
                                 'seats' => (int) $meta['seat_count'],
                                 'addons' => array_values(array_map('strval', array_keys((array) ($intentData['new_addons'] ?? [])))),
+                                'addon_quantities' => AddonQuantities::resolve(null, (array) ($intentData['new_addons'] ?? [])),
                             ],
                         ],
                     );
                 }
+
+                $meta = AddonQuantities::writeToMeta($meta, (array) ($intentData['new_addons'] ?? []));
 
                 $billable->forceFill([
                     'subscription_plan_code' => $newPlanCode,
@@ -806,6 +811,22 @@ class ProrataChargeHandler
                 $changeEvents[] = new \GraystackIT\MollieBilling\Events\AddonDisabled($billable, (string) $code);
             }
 
+            // A quantity that moved on an addon kept through the change — announced like
+            // `update()` does for a change it applies itself. A snapshot from before
+            // quantities existed has none, and nothing is guessed then.
+            $quantitiesBefore = is_array($before['addon_quantities'] ?? null) ? $before['addon_quantities'] : null;
+            $quantitiesAfter = is_array($after['addon_quantities'] ?? null) ? $after['addon_quantities'] : null;
+            $quantitiesChanged = [];
+
+            if ($quantitiesBefore !== null && $quantitiesAfter !== null) {
+                foreach (array_intersect_key($quantitiesAfter, $quantitiesBefore) as $code => $quantity) {
+                    if ((int) $quantity !== (int) $quantitiesBefore[$code]) {
+                        $quantitiesChanged[(string) $code] = [(int) $quantitiesBefore[$code], (int) $quantity];
+                        $changeEvents[] = new \GraystackIT\MollieBilling\Events\AddonQuantityChanged($billable, (string) $code, (int) $quantitiesBefore[$code], (int) $quantity);
+                    }
+                }
+            }
+
             $changeEvents[] = new \GraystackIT\MollieBilling\Events\SubscriptionUpdated(
                 $billable,
                 [
@@ -820,6 +841,7 @@ class ProrataChargeHandler
                     'seatsChanged' => $seatsAfter !== $seatsBefore,
                     'addonsAdded' => $addonsAdded,
                     'addonsRemoved' => $addonsRemoved,
+                    'addonQuantitiesChanged' => $quantitiesChanged,
                 ],
             );
 
@@ -1910,6 +1932,12 @@ class ProrataChargeHandler
 
         if (array_key_exists('current_addons', $intent)) {
             $attributes['active_addon_codes'] = array_values(array_keys((array) $intent['current_addons']));
+            // The quantities go back with the codes — 5 registers whose charge was declined
+            // are 2 again, not 5 at the price of 2.
+            $attributes['subscription_meta'] = AddonQuantities::writeToMeta(
+                $attributes['subscription_meta'] ?? $billable->getBillingSubscriptionMeta(),
+                (array) $intent['current_addons'],
+            );
         }
 
         if ($attributes !== []) {

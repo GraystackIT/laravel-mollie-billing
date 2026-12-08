@@ -172,7 +172,12 @@ class FirstPaymentHandler
         /** @var Model&Billable $billable */
         $planCode = (string) ($metadata['plan_code'] ?? '');
         $interval = (string) ($metadata['interval'] ?? 'monthly');
-        $addonCodes = (array) ($metadata['addon_codes'] ?? []);
+        // A list of codes, or code => quantity when the checkout booked an addon more
+        // than once (`addon_quantities` next to the codes) — priced and activated as such.
+        $addonCodes = \GraystackIT\MollieBilling\Support\AddonQuantities::withQuantities(
+            (array) ($metadata['addon_codes'] ?? []),
+            $metadata['addon_quantities'] ?? null,
+        );
         $extraSeats = (int) ($metadata['extra_seats'] ?? 0);
 
         // Priced BEFORE the invoice is persisted: the checkout charged the

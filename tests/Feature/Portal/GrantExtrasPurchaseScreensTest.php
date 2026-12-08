@@ -181,3 +181,58 @@ it('tells a tenant on the dashboard until when the plan is free and what happens
             'date' => \GraystackIT\MollieBilling\Support\BillingTime::display($until, $billable)->translatedFormat('d. M Y'),
         ]));
 })->with(['end', 'continue_paid']);
+
+it('sends a gifted tenant to Mollie for three registers, charging all three', function (): void {
+    config()->set('mollie-billing-plans.plans.pro.allowed_addons', ['sso', 'badge', 'register']);
+    config()->set('mollie-billing-plans.addons.register', [
+        'name' => 'Register', 'feature_keys' => [], 'quantity' => ['min' => 1, 'max' => 10],
+        'intervals' => ['monthly' => ['price_net' => 1000]],
+    ]);
+    giftedScreenTenant();
+    $sent = captureGiftPurchase();
+
+    Livewire::test('mollie-billing::addons')
+        ->call('incrementQuantity', 'register')
+        ->call('incrementQuantity', 'register')
+        ->call('enableAddon', 'register')
+        ->assertRedirect('https://mollie.test/checkout/gift');
+
+    $payment = collect($sent)->first(fn ($r) => $r instanceof CreatePaymentRequest);
+    $read = fn (string $name) => (new ReflectionProperty($payment, $name))->getValue($payment);
+
+    // 3 × 10.00 + 20 %.
+    expect($read('amount')->value)->toBe('36.00')
+        ->and($read('metadata')['addon_quantities'] ?? null)->toBe(['register' => 3]);
+});
+
+it('sends a gifted tenant to Mollie for more units of an addon the gift included, charging only the added ones', function (): void {
+    config()->set('mollie-billing-plans.plans.pro.allowed_addons', ['sso', 'badge', 'register']);
+    config()->set('mollie-billing-plans.addons.register', [
+        'name' => 'Register', 'feature_keys' => [], 'quantity' => ['min' => 1, 'max' => 10],
+        'intervals' => ['monthly' => ['price_net' => 1000]],
+    ]);
+
+    /** @var TestBillable $billable */
+    $billable = TestBillable::create(['name' => 'Gift Kassa', 'email' => uniqid('gift-q-').'@x.test', 'billing_country' => 'AT']);
+    $service = app(CouponService::class);
+    $code = 'GRANT-'.strtoupper(bin2hex(random_bytes(3)));
+    $service->redeem($service->accessGrantCoupon($code, 'pro', 'monthly', ['register'], 60), $billable->fresh(), []);
+    $billable = $billable->fresh();
+    MollieBilling::resolveBillableUsing(fn () => $billable);
+    $sent = captureGiftPurchase();
+
+    $screen = Livewire::test('mollie-billing::addons');
+    $screen->assertSeeHtml('dusk="change-quantity-register"');
+
+    $screen->call('incrementQuantity', 'register')
+        ->call('applyQuantity', 'register')
+        ->assertRedirect('https://mollie.test/checkout/gift');
+
+    $payment = collect($sent)->first(fn ($r) => $r instanceof CreatePaymentRequest);
+    $read = fn (string $name) => (new ReflectionProperty($payment, $name))->getValue($payment);
+
+    // One register more: 10.00 + 20 % — the gifted one stays free.
+    expect($read('amount')->value)->toBe('12.00')
+        ->and($read('metadata')['addon_quantities'] ?? null)->toBe(['register' => 2])
+        ->and($billable->fresh()->getBillingAddonQuantity('register'))->toBe(1);
+});

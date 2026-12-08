@@ -945,4 +945,10 @@ return [
             'tests/Browser/Matrix/CheckoutOptionsMatrixTest.php::test_the_return_page_gives_up_waiting_after_its_tick_budget_and_check_again_resumes',
         ],
     ],
+
+    // ── Quantifiable addons ─────────────────────────────────────────────────
+    'action:checkout@addonQuantity' => ['feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions checkout@addonQuantity'], 'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_checkout_books_extra_registers_in_a_quantity']],
+    'action:checkout@incrementAddonQuantity' => ['feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions checkout@addonQuantity'], 'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_checkout_books_extra_registers_in_a_quantity']],
+    'action:checkout@decrementAddonQuantity' => ['feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions checkout@addonQuantity'], 'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_checkout_books_extra_registers_in_a_quantity']],
+    'action:checkout@selectedAddonQuantities' => ['feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions checkout@addonQuantity'], 'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_checkout_books_extra_registers_in_a_quantity']],
 ];

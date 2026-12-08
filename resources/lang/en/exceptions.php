@@ -20,6 +20,8 @@ return [
     'hidden_plan_not_selectable' => 'The plan :plan cannot be selected.',
     'interval_not_offered' => ':code is not offered with this billing interval (:interval).',
     'addon_not_allowed' => 'The add-on :addon is not available on the plan :plan.',
+    'addon_quantity_out_of_range' => 'The add-on :addon can be booked between :min and :max times.',
+    'addon_quantity_below_min' => 'The add-on :addon must be booked at least :min times.',
     'local_cannot_purchase_products' => 'A free plan cannot purchase products. Upgrade to a paid plan first.',
     'local_no_paid_extras' => 'A free plan cannot include paid add-ons or paid extra seats. Upgrade to a paid plan first.',
     'local_upgrade_requires_checkout' => 'Switching from a free plan to the paid plan :plan requires a checkout with a payment method.',

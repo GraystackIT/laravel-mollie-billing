@@ -21,7 +21,8 @@ class SubscriptionAmount
      * Net amount for a subscription configuration: base + extra seats + addons
      * (each addon's base price plus, where it has one, its per-seat price).
      *
-     * @param  array<int, string>  $addonCodes
+     * @param  array<int|string, mixed>  $addonCodes  list of codes (at the billable's
+     *                                               quantities) or code => quantity
      */
     public static function net(
         SubscriptionCatalogInterface $catalog,
@@ -44,8 +45,7 @@ class SubscriptionAmount
             $total += $seatPrice * $extraSeats;
         }
 
-        foreach ($addonCodes as $code) {
-            $qty = $billable->getBillingAddonQuantity((string) $code) ?: 1;
+        foreach (AddonQuantities::resolve($billable, $addonCodes) as $code => $qty) {
             $total += $qty * $catalog->addonPriceNet((string) $code, $interval);
             $total += self::addonSeatsNet($catalog, (string) $code, $planCode, $interval, $seats);
         }
@@ -108,7 +108,7 @@ class SubscriptionAmount
      * Invoice line items for a subscription charge: base, seats, addons — and one
      * `addon_seats` line per addon that is priced per seat.
      *
-     * @param  array<int, string>  $addonCodes
+     * @param  array<int|string, mixed>  $addonCodes  list of codes or code => quantity
      * @return array<int, array<string, mixed>>
      */
     public static function lineItems(
@@ -145,9 +145,8 @@ class SubscriptionAmount
             ];
         }
 
-        foreach ($addonCodes as $code) {
+        foreach (AddonQuantities::resolve($billable, $addonCodes) as $code => $qty) {
             $price = $catalog->addonPriceNet((string) $code, $interval);
-            $qty = $billable->getBillingAddonQuantity((string) $code) ?: 1;
             $items[] = [
                 'kind' => 'addon',
                 'label' => $catalog->addonName((string) $code) ?? $code,

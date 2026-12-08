@@ -24,7 +24,7 @@ class ActivateLocalSubscription
     }
 
     /**
-     * @param  array<int, string>  $addonCodes
+     * @param  array<int|string, mixed>  $addonCodes  codes, or code => quantity
      */
     public function handle(
         Billable $billable,
@@ -50,12 +50,13 @@ class ActivateLocalSubscription
         // subscription the first time a renewal failed.
         $meta = SubscriptionMetaHygiene::forFreshSubscription($billable->getBillingSubscriptionMeta());
         $meta['seat_count'] = $this->catalog->includedSeats($planCode);
+        $meta = \GraystackIT\MollieBilling\Support\AddonQuantities::writeToMeta($meta, $addonCodes);
 
         $billable->forceFill([
             'subscription_source' => SubscriptionSource::Local,
             'subscription_plan_code' => $planCode,
             'subscription_interval' => SubscriptionInterval::from($interval),
-            'active_addon_codes' => $addonCodes,
+            'active_addon_codes' => \GraystackIT\MollieBilling\Support\AddonQuantities::codes($addonCodes),
             'subscription_period_starts_at' => BillingTime::nowUtc(),
             'subscription_status' => SubscriptionStatus::Active,
             'subscription_meta' => $meta,

@@ -70,6 +70,7 @@ return [
     'addon_included_seats' => '{1} :count Sitz inklusive|[2,*] :count Sitze inklusive',
 
     // Step 3: addons + seats
+    'addon_quantity' => 'Menge',
     'addons_heading' => 'Add-ons',
     'addons_description' => 'Zusätzliche Funktionen, die du zu deinem Plan hinzufügen kannst.',
     'extra_seats' => 'Zusätzliche Plätze',

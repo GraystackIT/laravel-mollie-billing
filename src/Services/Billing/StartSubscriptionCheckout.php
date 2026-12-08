@@ -12,6 +12,7 @@ use GraystackIT\MollieBilling\Exceptions\HiddenPlanNotSelectableException;
 use GraystackIT\MollieBilling\Exceptions\IntervalNotOfferedException;
 use GraystackIT\MollieBilling\Exceptions\InvalidCouponException;
 use GraystackIT\MollieBilling\MollieBilling;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingMoney;
 use GraystackIT\MollieBilling\Support\BillingRoute;
 use GraystackIT\MollieBilling\Support\MollieCustomerResolver;
@@ -51,7 +52,7 @@ class StartSubscriptionCheckout
     }
 
     /**
-     * @param  array{plan_code:string,interval:string,addon_codes?:array<int,string>,extra_seats?:int,coupon_code?:?string,amount_gross:int}  $request
+     * @param  array{plan_code:string,interval:string,addon_codes?:array<int,string>,addon_quantities?:array<string,int>,extra_seats?:int,coupon_code?:?string,amount_gross:int}  $request
      * @return array{checkout_url:?string,payment_id:string}
      *
      * @throws \RuntimeException if the billable already has an accessible subscription
@@ -120,7 +121,25 @@ class StartSubscriptionCheckout
             if (! $this->catalog->addonOffersInterval((string) $addonCode, (string) $request['interval'])) {
                 throw new IntervalNotOfferedException((string) $addonCode, (string) $request['interval'], 'addon');
             }
+
+            // The quantity the checkout books — 1 unless it names another. Judged here,
+            // before money moves, by the same rule a later change is judged by.
+            $quantity = (int) (((array) ($request['addon_quantities'] ?? []))[(string) $addonCode] ?? 1);
+            $quantifiable = AddonQuantities::isQuantifiable($this->catalog, (string) $addonCode);
+            $min = $quantifiable ? AddonQuantities::min($this->catalog, (string) $addonCode) : 1;
+            $max = $quantifiable ? AddonQuantities::max($this->catalog, (string) $addonCode) : 1;
+
+            if ($quantity < $min || ($max !== null && $quantity > $max)) {
+                throw new \GraystackIT\MollieBilling\Exceptions\AddonQuantityOutOfRangeException((string) $addonCode, $quantity, $min, $max);
+            }
         }
+
+        // Only the quantities above 1 travel on, next to the codes — a checkout without a
+        // quantifiable addon sends exactly what it always sent.
+        $addonQuantities = AddonQuantities::aboveOne(
+            AddonQuantities::withQuantities((array) ($request['addon_codes'] ?? []), $request['addon_quantities'] ?? null),
+        );
+        $quantityKeys = $addonQuantities !== [] ? ['addon_quantities' => $addonQuantities] : [];
 
         // Stated, not inferred. `handle()` is a documented entry point and its signature
         // says this key is required — but reading it straight out of the array turned a
@@ -171,6 +190,7 @@ class StartSubscriptionCheckout
                     'planCode' => $request['plan_code'],
                     'interval' => $request['interval'],
                     'addonCodes' => $request['addon_codes'] ?? [],
+                    'addonQuantities' => $request['addon_quantities'] ?? [],
                     'extraSeats' => (int) ($request['extra_seats'] ?? 0),
                     // Net, not the gross the caller handed us: validate() compares this
                     // against `minimum_order_amount_net`, so a VAT-inflated gross would
@@ -219,7 +239,7 @@ class StartSubscriptionCheckout
                     $billable,
                     planCode: $request['plan_code'],
                     interval: $request['interval'],
-                    addonCodes: $request['addon_codes'] ?? [],
+                    addonCodes: AddonQuantities::withQuantities((array) ($request['addon_codes'] ?? []), $addonQuantities),
                 );
 
                 $this->forgetSessionCoupon($couponFromSession);
@@ -263,6 +283,7 @@ class StartSubscriptionCheckout
                     'plan_code' => $request['plan_code'],
                     'interval' => $request['interval'],
                     'addon_codes' => $request['addon_codes'] ?? [],
+                    ...$quantityKeys,
                     'extra_seats' => $request['extra_seats'] ?? 0,
                     'coupon_code' => $couponCode,
                     'trial_days' => $trialDays,
@@ -285,6 +306,7 @@ class StartSubscriptionCheckout
                     'plan_code' => $request['plan_code'],
                     'interval' => $request['interval'],
                     'addon_codes' => $request['addon_codes'] ?? [],
+                    ...$quantityKeys,
                     'extra_seats' => $request['extra_seats'] ?? 0,
                     'coupon_code' => $couponCode,
                 ],
@@ -342,6 +364,7 @@ class StartSubscriptionCheckout
                 'plan_code' => $request['plan_code'],
                 'interval' => $request['interval'],
                 'addon_codes' => $request['addon_codes'] ?? [],
+                ...$quantityKeys,
                 'extra_seats' => $request['extra_seats'] ?? 0,
                 'coupon_code' => $couponCode,
             ],
@@ -420,7 +443,7 @@ class StartSubscriptionCheckout
             $planCode,
             $interval,
             $totalSeats,
-            $request['addon_codes'] ?? [],
+            AddonQuantities::withQuantities((array) ($request['addon_codes'] ?? []), $request['addon_quantities'] ?? null),
         );
     }
 

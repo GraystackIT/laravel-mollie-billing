@@ -268,7 +268,10 @@ class MandateOnlyPaymentHandler
         /** @var Model&Billable $billable */
         $planCode = (string) ($metadata['pending_subscription_plan_code'] ?? '');
         $interval = (string) ($metadata['pending_subscription_interval'] ?? 'monthly');
-        $addonCodes = (array) ($metadata['pending_subscription_addon_codes'] ?? []);
+        $addonCodes = \GraystackIT\MollieBilling\Support\AddonQuantities::withQuantities(
+            (array) ($metadata['pending_subscription_addon_codes'] ?? []),
+            $metadata['pending_subscription_addon_quantities'] ?? null,
+        );
         $extraSeats = (int) ($metadata['pending_subscription_extra_seats'] ?? 0);
         $couponCode = (string) ($metadata['pending_subscription_coupon_code'] ?? '');
         $trialDays = (int) ($metadata['pending_subscription_trial_days'] ?? 0);

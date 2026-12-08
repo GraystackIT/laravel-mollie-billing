@@ -30,6 +30,9 @@ new class extends Component {
     public string $grantDays = '';
     public string $grantOnExpiry = '';
 
+    /** @var array<string, string> quantity typed per quantifiable addon */
+    public array $addonQuantities = [];
+
     /** Locked: which grant revokeGrant() revokes is decided by openRevoke(), not by the browser. */
     #[Locked]
     public ?int $revokingId = null;
@@ -344,6 +347,86 @@ new class extends Component {
             : __('billing::admin.billables.subscription.flash.cancelled_grace');
     }
 
+    /**
+     * The quantifiable addons this billable's plan allows, with what it holds of each.
+     *
+     * @return list<array{code: string, name: string, held: int, min: int, max: ?int}>
+     */
+    public function quantifiableAddons(): array
+    {
+        $b = $this->billable();
+        $planCode = (string) ($b?->getBillingSubscriptionPlanCode() ?? '');
+        if (! $b || $planCode === '') {
+            return [];
+        }
+
+        $catalog = app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class);
+        $out = [];
+
+        foreach ($catalog->allAddons() as $code) {
+            if (! \GraystackIT\MollieBilling\Support\AddonQuantities::isQuantifiable($catalog, $code) || ! $catalog->planAllowsAddon($planCode, $code)) {
+                continue;
+            }
+
+            $out[] = [
+                'code' => $code,
+                'name' => $catalog->addonName($code) ?? $code,
+                'held' => $b->getBillingAddonQuantity($code),
+                'min' => \GraystackIT\MollieBilling\Support\AddonQuantities::min($catalog, $code),
+                'max' => \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalog, $code),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Book an addon at the typed quantity (0 removes it) — the same change, prorata and
+     * Mollie PATCH a customer's own change runs through.
+     */
+    public function setAddonQuantity(string $addonCode, \GraystackIT\MollieBilling\Services\Billing\SetAddonQuantity $service): void
+    {
+        $this->error = $this->flash = null;
+        $b = $this->billable();
+        if (! $b) {
+            return;
+        }
+
+        $raw = trim((string) ($this->addonQuantities[$addonCode] ?? ''));
+        if ($raw === '' || ! ctype_digit($raw)) {
+            $this->error = __('billing::admin.billables.subscription.flash.addon_quantity_invalid');
+
+            return;
+        }
+
+        $catalog = app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class);
+        if (! \GraystackIT\MollieBilling\Support\AddonQuantities::isQuantifiable($catalog, $addonCode)) {
+            $this->error = __('billing::admin.billables.subscription.flash.addon_quantity_invalid');
+
+            return;
+        }
+
+        try {
+            $service->handle($b, $addonCode, (int) $raw);
+            unset($this->addonQuantities[$addonCode]);
+            $this->flash = __('billing::admin.billables.subscription.flash.addon_quantity_set', [
+                'addon' => $catalog->addonName($addonCode) ?? $addonCode,
+                'quantity' => (int) $raw,
+            ]);
+        } catch (\Throwable $e) {
+            if (\GraystackIT\MollieBilling\Support\ExceptionMessage::isTranslatable($e)) {
+                $this->error = \GraystackIT\MollieBilling\Support\ExceptionMessage::forOperator($e);
+
+                return;
+            }
+
+            report($e);
+            $this->error = __('billing::admin.common.error_generic', ['code' => $e->getCode()]);
+        } finally {
+            $this->announceChange();
+        }
+    }
+
     public function resubscribe(ResubscribeSubscription $service): void
     {
         $this->error = $this->flash = null;
@@ -508,11 +591,25 @@ new class extends Component {
                         @else
                             <div class="flex flex-wrap gap-1">
                                 @foreach ($addons as $addon)
-                                    <flux:badge size="sm" color="blue">{{ $addon }}</flux:badge>
+                                    @php $addonQty = $b->getBillingAddonQuantity($addon); @endphp
+                                    <flux:badge size="sm" color="blue" dusk="sub-addon-{{ $addon }}">{{ $addon }}@if ($addonQty > 1) × {{ $addonQty }}@endif</flux:badge>
                                 @endforeach
                             </div>
                         @endif
                     </x-mollie-billing::admin.detail>
+                    @php $adminCapacities = \GraystackIT\MollieBilling\Support\AddonQuantities::capacitiesOf($catalog ?? app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class), $b); @endphp
+                    @if ($adminCapacities !== [])
+                        <x-mollie-billing::admin.detail :label="__('billing::admin.billables.subscription.capacities')">
+                            <div class="space-y-0.5 text-sm tabular-nums">
+                                @foreach ($adminCapacities as $capacityKey => $row)
+                                    <div dusk="sub-capacity-{{ $capacityKey }}">
+                                        <span class="font-medium">{{ \GraystackIT\MollieBilling\Support\AddonQuantities::capacityName(app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class), $capacityKey) }}: {{ $row['total'] }}</span>
+                                        <span class="text-zinc-500">({{ $row['included'] }} + {{ array_sum($row['addons']) }})</span>
+                                    </div>
+                                @endforeach
+                            </div>
+                        </x-mollie-billing::admin.detail>
+                    @endif
                     <x-mollie-billing::admin.detail :label="__('billing::admin.billables.subscription.trial_ends')" mono>
                         <x-mollie-billing::admin.time :at="$b->trial_ends_at" />
                         @if ($b->trial_ends_at)
@@ -598,6 +695,29 @@ new class extends Component {
                 @endif
             </x-mollie-billing::admin.section>
         </div>
+
+        @php $quantifiable = $this->quantifiableAddons(); @endphp
+        @if ($quantifiable !== [] && in_array($b->getBillingSubscriptionStatus(), [SubscriptionStatus::Active, SubscriptionStatus::Trial, SubscriptionStatus::PastDue], true))
+            <x-mollie-billing::admin.section :title="__('billing::admin.billables.subscription.addon_quantities_title')" :description="__('billing::admin.billables.subscription.addon_quantities_description')">
+                <div class="space-y-3">
+                    @foreach ($quantifiable as $row)
+                        <form wire:submit="setAddonQuantity({{ \Illuminate\Support\Js::from($row['code']) }})" wire:confirm="{{ __('billing::admin.billables.subscription.addon_quantity_confirm') }}" class="flex flex-wrap items-end gap-3" dusk="admin-addon-quantity-{{ $row['code'] }}">
+                            <flux:input
+                                type="number"
+                                min="0"
+                                :max="$row['max']"
+                                wire:model="addonQuantities.{{ $row['code'] }}"
+                                :label="$row['name']"
+                                :placeholder="(string) $row['held']"
+                                :description="__('billing::admin.billables.subscription.addon_quantity_held', ['held' => $row['held'], 'range' => $row['max'] === null ? $row['min'].'+' : $row['min'].'–'.$row['max']])"
+                                class="w-64"
+                            />
+                            <flux:button type="submit" size="sm" icon="check">{{ __('billing::admin.billables.subscription.addon_quantity_apply') }}</flux:button>
+                        </form>
+                    @endforeach
+                </div>
+            </x-mollie-billing::admin.section>
+        @endif
 
         @php
             $waiver = app(PlanWaiver::class)->marker($b);

@@ -599,6 +599,14 @@ flowchart TD
     P -->|"continue_paid"| R["MollieSubscriptionPatcher PATCHes to the full amount<br/>marker cleared, the plan is charged from the next renewal"]
 ```
 
+**Quantities on a gift.** Extras can be bought in a quantity (three registers), and
+more units of an addon the gift itself included are extras too: only the added units are
+paid. The payment's metadata carries `addon_quantities` and `granted_addon_quantities`, and
+the waiver marker keeps the granted quantity (`PlanWaiver::grantedAddons()`): a waiver
+covers a granted addon at most at the quantity the gift included, never the units bought
+on top. A renewal that Mollie prepared before a quantity moved is settled like one before
+an addon change (flow 6): units added are collected, units given back are refunded.
+
 **The gift is gone when the payment for the extras arrives** (SEPA settles days later):
 `GrantExtrasPurchaseRefund` books the payment as an invoice, returns it in full as its
 credit note (`InvoiceService::createRefund()` → Mollie `CreatePaymentRefundRequest`),
@@ -963,13 +971,14 @@ sequenceDiagram
 
 ## 9. Seats and addons
 
-**Trigger:** seats page → `SyncSeats`; addons page → `EnableAddon` / `DisableAddon`; the
-app, asynchronously → `SyncSeatsJob`. All end in `UpdateSubscription::update()`.
+**Trigger:** seats page → `SyncSeats`; addons page → `EnableAddon` / `DisableAddon` /
+`SetAddonQuantity` (also the admin's subscription tab); the app, asynchronously →
+`SyncSeatsJob`. All end in `UpdateSubscription::update()`.
 
 ```mermaid
 flowchart TD
     A["seats page: SyncSeats<br/>absolute count, max_seats enforced<br/>SeatCountExceedsMaximumException"] --> D
-    B["addons page: EnableAddon or DisableAddon<br/>pass a CLOSURE, resolved under the change lock"] --> D
+    B["addons page: EnableAddon, DisableAddon or SetAddonQuantity<br/>pass a CLOSURE, resolved under the change lock<br/>AddonQuantityOutOfRangeException outside min..max"] --> D
     C["app: SyncSeatsJob, preferably byDelta<br/>cache lock billing seat-sync, requeued up to 5 times<br/>also when another change holds the change lock, SubscriptionChangeInProgressException<br/>waits for another change's payment: requeued every 10 min, 7 days at most"] --> A
     D["UpdateSubscription update"] --> E{"state of the subscription"}
     E -->|"trial"| F["free: no charge, no credit<br/>Mollie PATCHed, the first real charge carries it"]
@@ -977,13 +986,35 @@ flowchart TD
     E -->|"Local and a paid extra"| H["refused with LocalSubscriptionDoesNotSupportPaidExtrasException<br/>a gifted plan goes through StartGrantExtrasPurchase, flow 5"]
     E -->|"active Mollie"| I{"more or less"}
     I -->|"more"| J["phase 2: CreatePaymentRequest for the prorata, type prorata_charge<br/>and PATCH of the recurring amount in the same call"]
-    J --> K["phase 3: seat_count and active_addon_codes written AT ONCE<br/>events SeatsChanged, AddonEnabled, SubscriptionUpdated"]
+    J --> K["phase 3: seat_count, active_addon_codes and addon_quantities written AT ONCE<br/>events SeatsChanged, AddonEnabled, AddonQuantityChanged, SubscriptionUpdated"]
     K --> L{"prorata payment"}
     L -->|"paid"| M["ProrataChargeHandler: invoice, PaymentSucceeded"]
-    L -->|"failed"| N["seats and addons put back, Mollie amount reverted<br/>PlanChangeFailed, PlanChangeFailedNotification"]
+    L -->|"failed"| N["seats, addons and quantities put back, Mollie amount reverted<br/>PlanChangeFailed, PlanChangeFailedNotification"]
     L -->|"subscription cancelled first"| N2["CancelSubscription, UpdateSubscription tryCancelPendingPlanChange<br/>payment cancelled or returned when it settles, flow 13<br/>seats and addons put back, ProrataChargeHandler restoreUnpaidChange"]
-    I -->|"less"| O["PATCH, then credit note per line through InvoiceService createRefund<br/>events SeatsChanged, AddonDisabled, SubscriptionUpdated"]
+    I -->|"less"| O["PATCH, then credit note per line through InvoiceService createRefund<br/>events SeatsChanged, AddonDisabled, AddonQuantityChanged, SubscriptionUpdated"]
 ```
+
+- **Quantifiable addons** (`quantity` in the catalog, "extra register × 3") move like seats:
+  more units are charged pro rata and PATCHed, fewer are credited per unit. The quantity is
+  stored in `subscription_meta.addon_quantities` (only above 1) through
+  `AddonQuantities::writeToMeta()`; `active_addon_codes` stays the answer to "is it active".
+  An addon set given as a list of codes keeps the quantities held, a `code => quantity` map
+  names them. The checkout carries `addon_quantities` next to `addon_codes` in the payment
+  metadata and the subscription spec (flows 1 and 2), and Mollie's subscription metadata
+  gains `addon_quantities` only when a quantity is above 1. What a plan includes and every
+  unit grants (`included_capacities`, `grants_capacity`) is read with
+  `HasBilling::getBillingCapacity()`; the package does not count what the app uses.
+  Every path that sets a quantity checks it with `AddonQuantities::assertSellable()` — a
+  change now, one scheduled for the period end (`ScheduleSubscriptionChange`), a gifted
+  tenant's purchase, an upgrade from a free plan. A higher quantity counts as an expansion
+  (`AddonQuantities::expanded()`): refused while past due, now and for the period end. A gift
+  coupon covers one unit of each addon it names. A plan change that waits for its charge (flow 8) announces a moved
+  quantity from `ProrataChargeHandler` when it is applied: `AddonQuantityChanged` and
+  `addonQuantitiesChanged` in the `SubscriptionUpdated` diff. A quantity goes with its code:
+  `HasBilling` drops it, on the row re-read under a lock, whenever `active_addon_codes` no
+  longer lists the addon. A change scheduled with a list of codes — and every change stored
+  before quantities existed — takes the quantities held when it is applied; only one that
+  named its quantities (`addon_quantities_named`) keeps them.
 
 - **A seat or addon change is applied before its charge clears**, a plan change after —
   that is the one difference from flow 8, and why the failure path has to take it back.

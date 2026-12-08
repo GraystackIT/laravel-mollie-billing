@@ -177,7 +177,8 @@ new class extends Component {
                                     ? __('billing::enums.subscription_interval.'.$newInterval)
                                     : null;
                                 $newSeats = $change['seats'] ?? null;
-                                $newAddons = (array) ($change['addons'] ?? []);
+                                // code => quantity (older changes may hold a list of codes).
+                                $newAddons = \GraystackIT\MollieBilling\Support\AddonQuantities::resolve(null, (array) ($change['addons'] ?? []));
                                 $newCoupons = array_filter(array_merge(
                                     array_filter([$change['coupon_code'] ?? null]),
                                     (array) ($change['coupon_codes'] ?? []),
@@ -239,7 +240,7 @@ new class extends Component {
                                                     @if (! empty($newAddons))
                                                         <span class="inline-flex items-center gap-1">
                                                             <flux:icon.puzzle-piece variant="micro" class="size-3" />
-                                                            <span>{{ implode(', ', array_map(fn ($code) => $catalog->addonName($code) ?? $code, $newAddons)) }}</span>
+                                                            <span>{{ implode(', ', array_map(fn ($code, $quantity) => ($catalog->addonName((string) $code) ?? $code).($quantity > 1 ? ' × '.$quantity : ''), array_keys($newAddons), $newAddons)) }}</span>
                                                         </span>
                                                     @endif
                                                     @if (! empty($newCoupons))

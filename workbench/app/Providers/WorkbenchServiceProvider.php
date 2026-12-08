@@ -655,6 +655,33 @@ class WorkbenchServiceProvider extends ServiceProvider
                         ],
                     ],
                 ],
+                // Quantifiable addons (tests/Browser/AddonQuantityTest): a point-of-sale plan
+                // that includes 3 registers and 100 booking lines, with addons that add more
+                // of either per unit. Hidden like ops-team; a test shows it with
+                // `serverConfig('mollie-billing-plans.plans.pos.hidden', false)`.
+                'pos' => [
+                    'name' => 'Kassensystem',
+                    'description' => '3 Kassen und 100 Buchungszeilen inklusive.',
+                    'tier' => 6,
+                    'hidden' => true,
+                    'included_seats' => 1,
+                    'included_capacities' => ['registers' => 3, 'booking_lines' => 100],
+                    'feature_keys' => ['dashboard'],
+                    'allowed_addons' => ['extra-register', 'booking-lines-pack', 'softdrinks'],
+                    'intervals' => [
+                        'monthly' => [
+                            'base_price_net' => 4900,
+                            'seat_price_net' => null,
+                            'included_usages' => ['Tokens' => 100, 'SMS' => 50],
+                            'usage_overage_prices' => ['Tokens' => 10, 'SMS' => 15],
+                        ],
+                    ],
+                ],
+            ],
+
+            'capacities' => [
+                'registers' => ['name' => 'Kassen'],
+                'booking_lines' => ['name' => 'Buchungszeilen'],
             ],
 
             'usage_types' => [
@@ -685,6 +712,24 @@ class WorkbenchServiceProvider extends ServiceProvider
                     'intervals' => [
                         'monthly' => ['price_net' => 990],
                         'yearly' => ['price_net' => 9900],
+                    ],
+                ],
+                'extra-register' => [
+                    'name' => 'Zusätzliche Kasse',
+                    'feature_keys' => [],
+                    'quantity' => ['min' => 1, 'max' => null],
+                    'grants_capacity' => ['registers' => 1],
+                    'intervals' => [
+                        'monthly' => ['price_net' => 1500],
+                    ],
+                ],
+                'booking-lines-pack' => [
+                    'name' => 'Buchungszeilen-Paket',
+                    'feature_keys' => [],
+                    'quantity' => ['min' => 1, 'max' => 20],
+                    'grants_capacity' => ['booking_lines' => 50],
+                    'intervals' => [
+                        'monthly' => ['price_net' => 900],
                     ],
                 ],
                 // Base price plus a price per seat, none of them free — see `ops-team`.

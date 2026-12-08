@@ -206,4 +206,5 @@ return [
         'feature' => ['tests/Feature/Webhook/UnassignedPaymentRefundTest.php::refunds the payment at Mollie after fourteen days, and not a day earlier'],
         'no_browser' => 'A nightly job for payments that belong to no billable: there is no billable whose screens could show anything.',
     ],
+    'event:AddonQuantityChanged' => $event('tests/Feature/Subscription/AddonQuantityTest.php::announces a quantity change', 'tests/Feature/Subscription/AddonQuantityScreensTest.php::actions addons@incrementQuantity'),
 ];

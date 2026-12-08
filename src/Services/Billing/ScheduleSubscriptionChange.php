@@ -14,6 +14,7 @@ use GraystackIT\MollieBilling\Events\SubscriptionChangeScheduled;
 use GraystackIT\MollieBilling\MollieBilling;
 use GraystackIT\MollieBilling\Enums\SubscriptionSource;
 use GraystackIT\MollieBilling\Jobs\RetrySubscriptionPatchJob;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingPolicy;
 use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\Concerns\MutatesBillingMeta;
@@ -243,10 +244,10 @@ class ScheduleSubscriptionChange
             // stored with no addons at all and removed every addon when it was applied.
             $addonPayload = null;
 
+            // A list keeps each addon's current quantity — filled with 1 it scheduled
+            // "5 registers → 1" for every change that merely named the addons.
             if ($dto->addons !== null) {
-                $addonPayload = array_is_list($dto->addons)
-                    ? array_fill_keys(array_map('strval', $dto->addons), 1)
-                    : array_filter($dto->addons, fn ($q) => (int) $q > 0);
+                $addonPayload = AddonQuantities::resolve($billable, $dto->addons);
             }
 
             if ($planChanged && $addonPayload !== null) {
@@ -257,6 +258,14 @@ class ScheduleSubscriptionChange
                 );
             }
 
+            // The range the immediate path enforces, now rather than at the period end: a
+            // change stored and shown as scheduled must not be refused when it is due.
+            $heldAddons = AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes());
+
+            if ($addonPayload !== null) {
+                AddonQuantities::assertSellable($this->catalog, $addonPayload, $heldAddons);
+            }
+
             // The same refusal the immediate path makes: seats or a paid addon are not
             // added while the subscription is past due, now or "at the period end".
             $this->validator->assertNoPastDueExpansion(
@@ -265,7 +274,8 @@ class ScheduleSubscriptionChange
                 $seatsExplicit,
                 $currentSeats,
                 $newSeats,
-                $addonPayload === null ? [] : array_values(array_diff(array_map('strval', array_keys($addonPayload)), $currentAddons)),
+                // Added, or kept at a higher quantity — as on the immediate path.
+                $addonPayload === null ? [] : AddonQuantities::expanded($heldAddons, $addonPayload),
                 $newInterval,
             );
 
@@ -274,7 +284,10 @@ class ScheduleSubscriptionChange
                 $newPlan,
                 $newInterval,
                 $newSeats,
-                $addonPayload === null ? $currentAddons : array_map('strval', array_keys($addonPayload)),
+                // The map: priced at the quantities scheduled, as apply() prices them. The
+                // codes alone were priced at the quantities held, so 2 → 10 registers on a
+                // cheaper plan passed here and was refused on the night it was due.
+                $addonPayload === null ? $currentAddons : $addonPayload,
             );
 
             $scheduledAt = $this->periodEndFor($billable);
@@ -305,6 +318,17 @@ class ScheduleSubscriptionChange
             // and throw SeatDowngradeRequiredException at period end.
             if (! $seatsExplicit) {
                 $scheduledChange['seats_auto_derived'] = true;
+            }
+
+            // Addons named as a list mean "these addons, at the quantity held" — held when
+            // the change is applied. The map is stored so the listings can render a
+            // quantity, but fixed at scheduling time a customer who bought three more
+            // registers in between lost them at the period end. Only a change that names
+            // its quantities (`code => quantity`) is marked; one stored without the marker
+            // follows the held quantity — that includes every change stored before
+            // quantities existed, whose `code => 1` was "this addon", not "one unit".
+            if ($dto->addons !== null && ! array_is_list($dto->addons)) {
+                $scheduledChange['addon_quantities_named'] = true;
             }
 
             $meta = $billable->getBillingSubscriptionMeta();
@@ -454,14 +478,15 @@ class ScheduleSubscriptionChange
             return null;
         }
 
-        $currentAddons = $billable->getActiveBillingAddonCodes();
-        $newAddons = $this->addonCodesOf($change['addons'] ?? null) ?? $currentAddons;
+        $currentAddons = AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes());
+        $newAddons = self::scheduledAddons($billable, $change) ?? $currentAddons;
 
         if ($newPlan !== $currentPlan) {
-            $newAddons = array_values(array_filter(
+            $newAddons = array_filter(
                 $newAddons,
-                fn (string $code): bool => $this->catalog->planAllowsAddon($newPlan, $code),
-            ));
+                fn (int $quantity, string $code): bool => $this->catalog->planAllowsAddon($newPlan, $code),
+                ARRAY_FILTER_USE_BOTH,
+            );
         }
 
         // An auto-derived count is re-derived against live state, as apply() does.
@@ -485,8 +510,8 @@ class ScheduleSubscriptionChange
             newInterval: $newInterval,
             currentSeats: $currentSeats,
             newSeats: $newSeats,
-            currentAddons: array_fill_keys($currentAddons, 1),
-            newAddons: array_fill_keys($newAddons, 1),
+            currentAddons: $currentAddons,
+            newAddons: $newAddons,
         );
     }
 
@@ -509,7 +534,9 @@ class ScheduleSubscriptionChange
             return;
         }
 
-        $addons = array_fill_keys($billable->getActiveBillingAddonCodes(), 1);
+        // At the quantity held: filled with 1, Mollie was re-priced at one register of
+        // five and collected four too few every period after.
+        $addons = AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes());
         $seats = $billable->getBillingSeatCount();
 
         $intent = new PlanChangeIntent(
@@ -558,25 +585,6 @@ class ScheduleSubscriptionChange
         return $billable->getBillingSubscriptionSource() === SubscriptionSource::Mollie->value
             && $this->isApplicable($billable)
             && ! empty($billable->getBillingSubscriptionMeta()['mollie_subscription_id'] ?? null);
-    }
-
-    /**
-     * Addon codes from a stored `addons` payload, which may be a list of codes or a
-     * code => quantity map. Null when the change does not touch addons.
-     *
-     * @return array<int, string>|null
-     */
-    private function addonCodesOf(mixed $addons): ?array
-    {
-        if (! is_array($addons)) {
-            return null;
-        }
-
-        if (array_is_list($addons)) {
-            return array_values(array_map('strval', $addons));
-        }
-
-        return array_values(array_map('strval', array_keys(array_filter($addons, fn ($q) => (int) $q > 0))));
     }
 
     public function cancel(Billable $billable): void
@@ -845,6 +853,25 @@ class ScheduleSubscriptionChange
     }
 
     /**
+     * The addons a stored change moves to, code => quantity; null when it names none.
+     * Unless the change named its quantities (`addon_quantities_named`), it takes the
+     * quantity held now — a list, and every change stored before quantities existed.
+     *
+     * @param  array<string, mixed>  $change
+     * @return array<string, int>|null
+     */
+    public static function scheduledAddons(Billable $billable, array $change): ?array
+    {
+        if (! is_array($change['addons'] ?? null)) {
+            return null;
+        }
+
+        return ($change['addon_quantities_named'] ?? false) === true
+            ? AddonQuantities::resolve($billable, $change['addons'])
+            : AddonQuantities::resolve($billable, AddonQuantities::codes($change['addons']));
+    }
+
+    /**
      * The request that replays a stored change through `UpdateSubscription`.
      *
      * @param  array<string, mixed>  $scheduledChange
@@ -862,6 +889,13 @@ class ScheduleSubscriptionChange
             unset($payload['seats']);
         }
         unset($payload['seats_auto_derived']);
+
+        // Addons named as a list are replayed as the list — update() reads the quantity
+        // held under its change lock, not the one stored when the change was scheduled.
+        if (($payload['addon_quantities_named'] ?? false) !== true && is_array($payload['addons'] ?? null)) {
+            $payload['addons'] = AddonQuantities::codes($payload['addons']);
+        }
+        unset($payload['addon_quantities_named']);
 
         // Trusted re-entry: the override was approved when the change was scheduled,
         // so it is re-applied through the typed API here, and so is the `internal`
@@ -933,9 +967,7 @@ class ScheduleSubscriptionChange
                 (string) ($scheduledChange['plan_code'] ?? $billable->getBillingSubscriptionPlanCode()),
                 (string) ($scheduledChange['interval'] ?? $billable->getBillingSubscriptionInterval()),
                 (int) ($scheduledChange['seats'] ?? $billable->getBillingSeatCount()),
-                is_array($scheduledChange['addons'] ?? null)
-                    ? array_map('strval', array_is_list($scheduledChange['addons']) ? $scheduledChange['addons'] : array_keys($scheduledChange['addons']))
-                    : $billable->getActiveBillingAddonCodes(),
+                self::scheduledAddons($billable, (array) $scheduledChange) ?? $billable->getActiveBillingAddonCodes(),
             );
 
             $result = app(UpdateSubscription::class)->update($billable, $dto);
@@ -986,7 +1018,7 @@ class ScheduleSubscriptionChange
      * end, and then the dearer plan would be charged in full. A cheaper one stays
      * possible; the screen says the open payment remains due.
      *
-     * @param  array<int, string>  $newAddons
+     * @param  array<int|string, mixed>  $newAddons  list of codes or code => quantity
      *
      * @throws \GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException
      */
@@ -1004,7 +1036,7 @@ class ScheduleSubscriptionChange
         }
 
         $current = SubscriptionAmount::net($this->catalog, $billable, $currentPlan, $currentInterval, $billable->getBillingSeatCount(), $billable->getActiveBillingAddonCodes());
-        $new = SubscriptionAmount::net($this->catalog, $billable, $newPlan, $newInterval, $newSeats, array_values($newAddons));
+        $new = SubscriptionAmount::net($this->catalog, $billable, $newPlan, $newInterval, $newSeats, $newAddons);
 
         if ($new > $current) {
             throw new \GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException($billable);

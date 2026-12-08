@@ -295,6 +295,19 @@ final class CheckoutDraft
             )));
         }
 
+        if (is_array($data['addon_quantities'] ?? null)) {
+            $quantities = [];
+            foreach (array_slice($data['addon_quantities'], 0, 50, true) as $code => $quantity) {
+                $code = $string($code, 100);
+                if ($code !== null && $code !== '' && is_numeric($quantity)) {
+                    // No upper bound of its own: the checkout clamps to the catalog's range on
+                    // restore, and a fixed one turned a quantity it accepts into another.
+                    $quantities[$code] = max(1, (int) $quantity);
+                }
+            }
+            $out['addon_quantities'] = $quantities;
+        }
+
         if (isset($data['extra_seats']) && is_numeric($data['extra_seats'])) {
             $out['extra_seats'] = max(0, min(100, (int) $data['extra_seats']));
         }

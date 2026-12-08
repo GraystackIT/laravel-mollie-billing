@@ -50,6 +50,10 @@ class StartMandateCheckout
             }
             if (isset($subscriptionSpec['addon_codes'])) {
                 $metadata['pending_subscription_addon_codes'] = (array) $subscriptionSpec['addon_codes'];
+
+                if (is_array($subscriptionSpec['addon_quantities'] ?? null) && $subscriptionSpec['addon_quantities'] !== []) {
+                    $metadata['pending_subscription_addon_quantities'] = $subscriptionSpec['addon_quantities'];
+                }
             }
             if (isset($subscriptionSpec['extra_seats'])) {
                 $metadata['pending_subscription_extra_seats'] = (int) $subscriptionSpec['extra_seats'];

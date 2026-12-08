@@ -7290,3 +7290,159 @@ before (7 history reads where 2 are expected; the refund list fetched 3 times, e
 Red before (2 of 2; each CodeRabbit round's two cases 2 of 2 against the commit before it) with the unfixed
 `InvoiceService` restored, green after; `tests/Feature/Refund`, `tests/Feature/Webhook`, `tests/Feature/Billing`, `tests/Feature/Coverage`
 green.
+
+## Addons booked in a quantity (8 December 2026)
+
+A point-of-sale plan includes three registers; "extra register" is booked any number of
+times on top, and moved later. Decisions:
+
+- **The quantity lives in `subscription_meta.addon_quantities`, not in a new column.** A
+  column needs a migration on every consuming app's billable table; the meta is already
+  written in the same phase-3 transaction as `active_addon_codes`. Only quantities above 1
+  are stored, so a billable without quantifiable addons carries nothing new.
+- **`active_addon_codes` stays the single answer to "is it active".** FeatureAccess,
+  coupons, the admin and every listener read it; a quantity is only read for an active code.
+- **A list of codes means "at the quantity held", a map names the quantity.**
+  `AddonQuantities::resolve()` is the one reading. Every caller from before quantities sends
+  a list and therefore cannot drop a quantity by accident — that includes the scheduled
+  change, which used to store a list filled with 1 and would have scheduled 3 → 1. A change
+  scheduled with a list stores the map for the listings, and the quantity is read when it is
+  applied; only a change that named its quantities is marked (`addon_quantities_named`) and
+  keeps them. The marker is on the named form, not on the list, so a change stored before
+  quantities existed — `code => 1`, meaning "this addon" — follows the held quantity too
+  instead of cutting five registers back to one
+  (`ScheduleSubscriptionChange::scheduledAddons()`, and the replay hands `update()` the list).
+  Fixed at scheduling time, three registers bought and paid for in between were taken away
+  at the period end.
+- **A separate `AddonQuantityCatalogInterface`.** Adding the methods to
+  `SubscriptionCatalogInterface` would break every app with its own catalog on upgrade; a
+  catalog without it has no quantifiable addon.
+- **An app override of `HasBilling::getBillingAddonQuantity()` still wins** for lists, as it
+  did before: it was the documented hook.
+- **The package knows capacities, not usage.** `getBillingCapacity()` /
+  `hasBillingCapacityFor($key, $inUse)` — the app counts its registers itself. Lowering the
+  quantity below what is in use is the app's to refuse (listen for or wrap
+  `SetAddonQuantity`); the package cannot see it.
+- **Mollie metadata gains `addon_quantities` only when a quantity is above 1**, so the
+  metadata of every existing subscription and checkout stays byte for byte as it was.
+- **Everything that compared addon *codes* compares quantities** (fixed in the same
+  change, each with a test that fails on the code before it):
+  - *Gift extras* (`StartGrantExtrasPurchase`, `UpgradeLocalToMollie::handleKeepingGrant()`)
+    buy any quantity in range; more units of an addon the gift included are a purchase, and
+    only the added units are paid. The payment carries `addon_quantities` and
+    `granted_addon_quantities`; `LocalToMollieUpgradeHandler` reads both.
+  - *The waiver covers a granted addon at the granted quantity* — `PlanWaiver::grantedAddons()`
+    (the marker's `addon_quantities`, absent ⇒ one unit each). Read as "on or off", every unit
+    bought since counted as granted: on a move to a cheaper plan the room the plan line left
+    under the stored `base_amount_net` was filled by the paid registers.
+  - *A superseded renewal* compares code => quantity from the payment's metadata with the
+    billable's. One register more after Mollie prepared the debit is collected as an
+    undercollection; one fewer is refunded. Read as codes, both were invisible.
+  - *Resubscribe* re-creates the Mollie subscription from code => quantity; a list rebuilt
+    it at one unit each and dropped the quantities.
+
+- **What was ordered is carried as a map, never re-read from the billable.** The list
+  reading above is for callers that change a live subscription. A checkout, a payment's
+  metadata or a subscription spec names what was *ordered*, so `AddonQuantities::withQuantities()`
+  always returns `code => quantity`, also when every quantity is 1. It used to collapse to a
+  list in that case, and the list was then read at the quantity still stored: a billable that
+  held five registers on a subscription that expired and checked out with one was charged,
+  invoiced and subscribed at five. The same holds for a target configuration handed to a
+  waiver's ceiling (`ProrataComposer`, `PreviewService`, `MollieSubscriptionPatcher`): those
+  run before phase 3 writes the quantity, and a list there resolved to the quantity being
+  left — on a move from three gifted registers to one plus storage the preview quoted 0.00
+  while Mollie held 10.80.
+- **A quantity goes with its code.** `HasBilling` prunes `subscription_meta.addon_quantities`
+  in a `saved` hook whenever `active_addon_codes` changed, instead of at every writer. The
+  writers that take an addon away are many (coupon grant revoked or expired, plan downgrade,
+  admin, app code writing the column directly); a quantity left behind came back the day the
+  addon was re-enabled — a register re-granted as a gift of one stood at five. The prune
+  re-reads the row under `lockForUpdate` and writes only the meta, quietly. A first version
+  rewrote the in-memory meta in `saving`, which turned every save of the addon list into a
+  write of the caller's whole meta snapshot: a grant revoked from a stale instance erased
+  the `pending_prorata_change` a webhook had written in the meantime.
+- **One range check for every path that sets a quantity** — `AddonQuantities::assertSellable()`,
+  used by `ValidateSubscriptionChange`, `ScheduleSubscriptionChange::schedule()`,
+  `UpgradeLocalToMollie::handle()` and `handleKeepingGrant()`, and reported by `PreviewService`
+  as the error `addon_quantity_out_of_range`. A scheduled change used to store a quantity
+  above `max` unchecked and apply it at the period end. A quantity that stays as held is not
+  judged again, so a narrowed range does not lock a customer out of other changes.
+- **Withdrawing a scheduled change restores Mollie at the quantities held**, not at one unit
+  each (`ScheduleSubscriptionChange::restoreRecurringAmount()`).
+- **A plan change paid through the webhook announces quantity moves** like a direct change
+  does: `ProrataChargeHandler` snapshots `addon_quantities` before and after and dispatches
+  `AddonQuantityChanged` per code kept on both sides, plus `addonQuantitiesChanged` in the
+  `SubscriptionUpdated` diff. A snapshot written before this change carries no quantities;
+  nothing is guessed then.
+- **Enabling an addon without a quantity starts at the catalog's `min`**, not 1 — 1 would be
+  refused for an addon sold from two units up (`EnableAddon`).
+- **A higher quantity is an expansion like an added addon** — `AddonQuantities::expanded()`,
+  the one reading for the immediate change, the scheduled one and the preview. A past-due
+  customer could schedule 2 → 5 registers for the period end (the schedule counted only new
+  codes); the change was shown as scheduled and refused on the night it was due.
+- **A gift coupon covers one unit of each addon it names.** `CouponService::validate()`
+  refuses an `AccessGrant` order with a quantity above 1 (`grant_addons_exceeded`); the
+  checkout passes `addonQuantities` next to `addonCodes`. Without it the order for five was
+  activated as a Local subscription with one unit, no error and no charge.
+- **`MollieBilling::capacity()` answers like `getBillingCapacity()`:** 0 without a plan.
+- **A PATCH retry compares quantities, not codes.** `RetrySubscriptionPatchJob::intentIsStillCurrent()`
+  holds the intent's `code => quantity` against the billable's; a retry for five registers
+  after a successful move to three PATCHed Mollie back to five and cleared its marker.
+- **Past due, a scheduled plan change is priced at the quantities scheduled** — the same
+  map `apply()` prices, or "a cheaper plan with ten more registers" passed when scheduled and
+  was refused on the night it was due.
+- **The upgrade from a free plan does not judge a quantity held again** —
+  `assertSellable($…, $held)` like every other path; a narrowed range must not lock a
+  customer out of upgrading.
+- **The portal's quantity dialog clamps only what the customer enters.** It opens on the
+  quantity held, also one outside a narrowed range, and drops its seed when the held
+  quantity moves under the open page (`quantitySeeds`) — otherwise it quoted, and "Apply"
+  carried out, a change nobody chose.
+- **The screens use the `Billable` contract only:** `SetAddonQuantity` and
+  `AddonQuantities::capacitiesOf()` instead of the `HasBilling` shortcuts, so a billable
+  without the trait can open them.
+- **A plan waiver is placed on the lines it names in their order, not spread over them.**
+  `ProrataComposer::lineShares()` takes it off the plan first, then each granted addon — a
+  waiver is the plan plus the units the gift included. Spread in proportion over the plan
+  and every unit of a partly gifted addon, the units bought on top looked mostly unpaid:
+  removing two bought registers next to one gifted credited 6.09 instead of 19.29. Applies
+  to invoices already booked, since it reads the existing `applies_to`.
+- **Units given back come out of the paid ones first** (`buildRefundLine()`, addon lines
+  only): the gifted units of a line are kept last. Once the paid units are used up, a unit
+  given back was a free one and credits nothing.
+- **A new Mollie subscription carries `addon_codes` and `extra_seats` in its metadata**, as
+  the patcher writes on every PATCH. Without them a renewal Mollie prepared before the first
+  change gave `SupersededRenewalRefund` nothing to compare, and three registers given back
+  stayed collected.
+- **The portal books more than one unit through `EnableAddon`**, not through
+  `Billable::enableBillingAddon()`, which has no quantity — an implementation without
+  `HasBilling` booked one of the three chosen. One unit still goes through the contract
+  method an app may override. Coupon checks and the coupon preview price the order at the
+  quantity chosen, not at one unit.
+- **Refuted: `MollieBilling::capacity()` gating on a billable guessed from `?organization=…`.**
+  Without a billable it resolves like every other facade call (`resolveBillable()`), and that
+  fallback scans query parameters only on the package's own routes
+  (`requestTargetsPackageRoute()`) — on an app route, where a capacity gate runs, it answers
+  from the app's resolver or a route-bound model only. Reproduced: no foreign billable is
+  resolved.
+- **A paid plan change is not re-judged against the catalog's range** when its charge
+  settles (`isPendingReapply`), like the past-due and ended checks: a range narrowed in
+  between kept the money and dropped the change.
+- **A plan waiver is placed on each gifted addon only up to its gifted units.** The waiver
+  line carries `applies_to_quantities` (code => units the gift included) next to
+  `applies_to`; `ProrataComposer::lineShares()` caps what it places on `addon:…` /
+  `addon_seats:…` at that share of the line. Without it, Pro + register × 1 + storage given
+  with three registers held put the whole addon part on the registers and called the
+  storage paid. An invoice written before quantities existed has no map and needs none:
+  every addon line billed one unit then.
+- **Only units a waiver covers in full count as given** (`buildRefundLine()`): a unit it
+  covers in part — the waiver's ceiling moved with the plan — keeps its paid part
+  creditable. A tolerance of one cent per unit absorbs the rounding of the waiver's share.
+- **An addon code must not be a number** (`billing:check-config`). PHP turns the key "0" into
+  0, and a `code => quantity` map keyed 0, 1, … is a list to `AddonQuantities::resolve()`.
+  Refused in the config instead of guessed in `resolve()`, which cannot tell the two apart.
+- **The addons page refuses a quantity chosen against a state that is gone** — the seed of the
+  stepper is compared with the held quantity before booking, not only on the next render.
+- **The checkout draft does not cap a quantity**; the checkout clamps to the catalog's range
+  on restore.
+

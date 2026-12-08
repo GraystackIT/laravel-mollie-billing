@@ -94,7 +94,7 @@
                         @foreach ($addon_codes as $addonCode)
                             @php($addon = $this->addons()[$addonCode] ?? null)
                             @if ($addon)
-                                <div>{{ $addon['name'] }}</div>
+                                <div>@if ($this->addonQuantity($addonCode) > 1)<span class="tabular-nums">{{ $this->addonQuantity($addonCode) }} × </span>@endif{{ $addon['name'] }}</div>
                             @endif
                         @endforeach
                     </dd>

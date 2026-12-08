@@ -8,6 +8,7 @@ use GraystackIT\MollieBilling\Contracts\Billable;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 use GraystackIT\MollieBilling\Enums\SubscriptionSource;
 use GraystackIT\MollieBilling\Exceptions\AddonNotAllowedException;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Exceptions\DowngradeRequiresMandateException;
 use GraystackIT\MollieBilling\Exceptions\HiddenPlanNotSelectableException;
 use GraystackIT\MollieBilling\Exceptions\IntervalNotOfferedException;
@@ -70,13 +71,16 @@ class ValidateSubscriptionChange
         // Not on the Phase-2 re-validation: that change was accepted — and paid for —
         // before; a plan change is what ends the past-due state in the first place.
         if (! $context->isPendingReapply) {
+            // An addon booked at a higher quantity is an expansion like one that is added.
+            $expandedAddons = AddonQuantities::expanded($context->currentQuantities(), $context->newQuantities());
+
             $this->assertSubscriptionStillRuns(
                 $billable,
                 $context->planChanged || $context->intervalChanged,
                 $context->seatsExplicit,
                 $context->currentSeats,
                 $context->newSeats,
-                array_values(array_diff($context->newAddons, $context->currentAddons)),
+                $expandedAddons,
                 $context->newInterval,
             );
 
@@ -86,7 +90,7 @@ class ValidateSubscriptionChange
                 $context->seatsExplicit,
                 $context->currentSeats,
                 $context->newSeats,
-                array_values(array_diff($context->newAddons, $context->currentAddons)),
+                $expandedAddons,
                 $context->newInterval,
             );
         }
@@ -482,7 +486,11 @@ class ValidateSubscriptionChange
             throw new LocalSubscriptionUpgradeRequiresMolliePathException($billable, $context->newPlan);
         }
 
-        $addonsAdded = array_values(array_diff($context->newAddons, $context->currentAddons));
+        // A quantity raised on a Local subscription costs money nothing can collect, too.
+        $addonsAdded = array_values(array_unique(array_merge(
+            array_diff($context->newAddons, $context->currentAddons),
+            array_keys(array_filter($context->changedQuantities(), static fn (array $fromTo): bool => $fromTo[1] > $fromTo[0])),
+        )));
         $paidAddons = array_values(array_filter(
             $addonsAdded,
             // Base AND per-seat price: an addon with base 0 and a seat price bills for
@@ -527,6 +535,12 @@ class ValidateSubscriptionChange
             ));
         }
 
+        // Not on the Phase-2 re-check: that change was accepted and paid for; a range
+        // narrowed while its charge was settling must not keep the money and drop the change.
+        if (! $context->isPendingReapply) {
+            $this->validateAddonQuantities($context);
+        }
+
         // Same zero-price trap as the plan itself (see validateTargetIsSold): an addon
         // the target interval does not sell prices at 0, so switching to yearly used to
         // hand out a monthly-only addon for free, forever. Filtering it out silently
@@ -557,6 +571,15 @@ class ValidateSubscriptionChange
                 throw new IntervalNotOfferedException($code, $context->newInterval, 'addon');
             }
         }
+    }
+
+    /**
+     * Every quantity the change sets — on an addon it adds, or one it moves — has to be one
+     * the catalog sells. A quantity that stays as it is is not judged again.
+     */
+    protected function validateAddonQuantities(SubscriptionChangeContext $context): void
+    {
+        AddonQuantities::assertSellable($this->catalog, $context->newQuantities(), $context->currentQuantities());
     }
 
     /**

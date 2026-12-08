@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace GraystackIT\MollieBilling\Support;
 
+use GraystackIT\MollieBilling\Contracts\AddonQuantityCatalogInterface;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 
-class ConfigSubscriptionCatalog implements SubscriptionCatalogInterface
+class ConfigSubscriptionCatalog implements AddonQuantityCatalogInterface, SubscriptionCatalogInterface
 {
     public function __construct(private readonly string $configKey = 'mollie-billing-plans')
     {
@@ -475,6 +476,82 @@ class ConfigSubscriptionCatalog implements SubscriptionCatalogInterface
     public function productGroupSort(string $groupKey): int
     {
         return (int) ($this->productGroupConfig($groupKey)['sort'] ?? 0);
+    }
+
+    public function addonIsQuantifiable(string $addonCode): bool
+    {
+        return is_array($this->addon($addonCode)['quantity'] ?? null)
+            || ($this->addon($addonCode)['quantity'] ?? null) === true;
+    }
+
+    public function addonMinQuantity(string $addonCode): int
+    {
+        if (! $this->addonIsQuantifiable($addonCode)) {
+            return 1;
+        }
+
+        return max(1, (int) ($this->addon($addonCode)['quantity']['min'] ?? 1));
+    }
+
+    public function addonMaxQuantity(string $addonCode): ?int
+    {
+        if (! $this->addonIsQuantifiable($addonCode)) {
+            return 1;
+        }
+
+        $max = $this->addon($addonCode)['quantity']['max'] ?? null;
+
+        return $max === null ? null : max($this->addonMinQuantity($addonCode), (int) $max);
+    }
+
+    public function addonGrantedCapacities(string $addonCode): array
+    {
+        return $this->intMap((array) ($this->addon($addonCode)['grants_capacity'] ?? []));
+    }
+
+    public function planIncludedCapacities(string $planCode): array
+    {
+        return $this->intMap((array) ($this->plan($planCode)['included_capacities'] ?? []));
+    }
+
+    public function allCapacities(): array
+    {
+        $keys = array_keys((array) config($this->configKey.'.capacities', []));
+
+        foreach ((array) config($this->configKey.'.plans', []) as $plan) {
+            $keys = array_merge($keys, array_keys((array) ($plan['included_capacities'] ?? [])));
+        }
+        foreach ((array) config($this->configKey.'.addons', []) as $addon) {
+            $keys = array_merge($keys, array_keys((array) ($addon['grants_capacity'] ?? [])));
+        }
+
+        return array_values(array_unique(array_map('strval', $keys)));
+    }
+
+    public function capacityName(string $capacityKey): string
+    {
+        $transKey = 'billing::capacities.'.$capacityKey;
+        if (trans()->has($transKey) && is_string(trans($transKey))) {
+            return (string) trans($transKey);
+        }
+
+        return (string) (config($this->configKey.'.capacities.'.$capacityKey.'.name') ?? $capacityKey);
+    }
+
+    /**
+     * @param  array<mixed, mixed>  $values
+     * @return array<string, int>
+     */
+    private function intMap(array $values): array
+    {
+        $out = [];
+        foreach ($values as $key => $value) {
+            if (is_string($key) && $key !== '' && is_numeric($value)) {
+                $out[$key] = max(0, (int) $value);
+            }
+        }
+
+        return $out;
     }
 
     /** @return array<string, mixed> */

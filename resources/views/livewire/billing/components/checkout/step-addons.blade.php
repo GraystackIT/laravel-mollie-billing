@@ -15,7 +15,9 @@
                     @if ($addon)
                         @php($addonPrice = $money($priceFormatter((int) ($addon['intervals'][$interval]['price_net'] ?? 0))))
                         @php($addonSeatPrice = $addon['intervals'][$interval]['seat_price_net'] ?? null)
-                        <label class="flex items-center justify-between gap-4 rounded-lg border border-zinc-200/80 bg-zinc-50 p-4 transition hover:border-zinc-300 hover:bg-white dark:border-white/10 dark:bg-white/2 dark:hover:border-white/30">
+                        @php($quantifiable = \GraystackIT\MollieBilling\Support\AddonQuantities::isQuantifiable(app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class), $addonCode))
+                        <div class="rounded-lg border border-zinc-200/80 bg-zinc-50 transition hover:border-zinc-300 hover:bg-white dark:border-white/10 dark:bg-white/2 dark:hover:border-white/30 dark:hover:bg-white/5">
+                        <label class="flex items-center justify-between gap-4 p-4">
                             <div class="flex items-center gap-3">
                                 <flux:checkbox wire:model="addon_codes" value="{{ $addonCode }}" />
                                 <div>
@@ -34,6 +36,28 @@
                                 @endif
                             </div>
                         </label>
+                        @if ($quantifiable)
+                            @php($catalogForQty = app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class))
+                            @php($qty = $this->addonQuantity($addonCode))
+                            @php($qtyMin = \GraystackIT\MollieBilling\Support\AddonQuantities::min($catalogForQty, $addonCode))
+                            @php($qtyMax = \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalogForQty, $addonCode))
+                            @php($grants = \GraystackIT\MollieBilling\Support\AddonQuantities::grantedCapacities($catalogForQty, $addonCode))
+                            <div class="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200/80 px-4 py-3 dark:border-white/10" dusk="checkout-quantity-{{ $addonCode }}">
+                                <div class="text-xs text-zinc-500 dark:text-zinc-400">
+                                    @foreach ($grants as $capacityKey => $perUnit)
+                                        <span>{{ __('billing::portal.addons_quantity.grants', ['amount' => $perUnit, 'capacity' => \GraystackIT\MollieBilling\Support\AddonQuantities::capacityName($catalogForQty, $capacityKey)]) }}</span>
+                                    @endforeach
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <flux:text class="text-xs text-zinc-500">{{ __('billing::checkout.addon_quantity') }}</flux:text>
+                                    <flux:button size="xs" icon="minus" wire:click="decrementAddonQuantity({{ \Illuminate\Support\Js::from($addonCode) }})" :disabled="$qty <= $qtyMin" :aria-label="__('billing::portal.addons_quantity.decrease')" dusk="checkout-quantity-decrease-{{ $addonCode }}" />
+                                    <span class="w-8 text-center text-sm font-semibold tabular-nums" dusk="checkout-quantity-value-{{ $addonCode }}">{{ $qty }}</span>
+                                    <flux:button size="xs" icon="plus" wire:click="incrementAddonQuantity({{ \Illuminate\Support\Js::from($addonCode) }})" :disabled="$qtyMax !== null && $qty >= $qtyMax" :aria-label="__('billing::portal.addons_quantity.increase')" dusk="checkout-quantity-increase-{{ $addonCode }}" />
+                                    <span class="text-sm tabular-nums text-zinc-600 dark:text-zinc-400">= {{ $money($priceFormatter((int) ($addon['intervals'][$interval]['price_net'] ?? 0) * $qty)) }}</span>
+                                </div>
+                            </div>
+                        @endif
+                        </div>
                     @endif
                 @endforeach
             </div>

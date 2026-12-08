@@ -51,6 +51,7 @@ return [
     'seats_changed' => 'Plätze von :old_count auf :new_count geändert',
     'addon_enabled' => 'Add-on :addon aktiviert',
     'addon_disabled' => 'Add-on :addon deaktiviert',
+    'addon_quantity_changed' => 'Menge von Add-on :addon von :old_quantity auf :new_quantity geändert',
 
     // Zahlungen
     'payment_succeeded' => 'Zahlung eingegangen',

@@ -128,4 +128,15 @@ return [
         'feature' => [$fLocal, 'tests/Feature/Subscription/PlanChangeAmountTamperingTest.php::charges the catalog price, not the amount carried in the preview', 'tests/Feature/Portal/PendingPaymentWaitNoticeScreensTest.php::the plan screen shows the wait notice'],
         'browser' => [$bLocal, 'tests/Browser/PortalPendingPaymentWaitTest.php::test_the_plan_screen_shows_until_when_the_earlier_upgrade_payment_stays_open_and_links_to_it'],
     ],
+
+    // ── Quantifiable addons ─────────────────────────────────────────────────
+    'action:addons@incrementQuantity' => ['feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions addons@incrementQuantity'], 'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_addons_screen_shows_the_capacities_and_books_more_registers_with_the_stepper']],
+    'action:addons@decrementQuantity' => ['feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions addons@incrementQuantity'], 'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_addons_screen_shows_the_capacities_and_books_more_registers_with_the_stepper']],
+    'action:addons@resetQuantity' => ['feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions addons@incrementQuantity'], 'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_addons_screen_shows_the_capacities_and_books_more_registers_with_the_stepper']],
+    'action:addons@applyQuantity' => [
+        'feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions addons@incrementQuantity', 'tests/Feature/Subscription/AddonQuantityScreensTest.php::action addons@applyQuantity: an unchanged quantity'],
+        'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_addons_screen_shows_the_capacities_and_books_more_registers_with_the_stepper'],
+    ],
+    'action:admin.billables.subscription-tab@quantifiableAddons' => ['feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions admin.billables.subscription-tab@quantifiableAddons'], 'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_operator_sets_the_quantity_of_an_addon_in_the_subscription_tab']],
+    'action:admin.billables.subscription-tab@setAddonQuantity' => ['feature' => ['tests/Feature/Subscription/AddonQuantityScreensTest.php::actions admin.billables.subscription-tab@quantifiableAddons'], 'browser' => ['tests/Browser/AddonQuantityTest.php::test_the_operator_sets_the_quantity_of_an_addon_in_the_subscription_tab']],
 ];

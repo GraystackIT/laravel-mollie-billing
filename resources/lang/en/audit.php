@@ -54,6 +54,7 @@ return [
     'seats_changed' => 'Seats changed from :old_count to :new_count',
     'addon_enabled' => 'Add-on :addon enabled',
     'addon_disabled' => 'Add-on :addon disabled',
+    'addon_quantity_changed' => 'Add-on :addon quantity changed from :old_quantity to :new_quantity',
 
     // Payments
     'payment_succeeded' => 'Payment received',

@@ -10,6 +10,7 @@ class EnableAddon
 {
     public function __construct(
         private readonly UpdateSubscription $updateSubscription,
+        private readonly ?\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface $catalog = null,
     ) {
     }
 
@@ -33,11 +34,17 @@ class EnableAddon
      * `pending_prorata_change` marker no longer existed when the payment settled.
      *
      * @param  array<int, string>|null  $couponCodes
+     * @param  ?int  $quantity  for a quantifiable addon; null keeps the active quantity (or the catalog's minimum)
      */
-    public function handle(Billable $billable, string $addonCode, ?string $couponCode = null, ?array $couponCodes = null): void
+    public function handle(Billable $billable, string $addonCode, ?string $couponCode = null, ?array $couponCodes = null, ?int $quantity = null): void
     {
-        $this->updateSubscription->update($billable, function (Billable $locked) use ($addonCode, $couponCode, $couponCodes): array {
-            $next = array_values(array_unique([...$locked->getActiveBillingAddonCodes(), $addonCode]));
+        $this->updateSubscription->update($billable, function (Billable $locked) use ($addonCode, $couponCode, $couponCodes, $quantity): array {
+            // As a map, so every active addon keeps its quantity and this one gets the
+            // requested one (or keeps its own when it is already active).
+            $next = \GraystackIT\MollieBilling\Support\AddonQuantities::resolve($locked, $locked->getActiveBillingAddonCodes());
+            // A newly enabled addon without a quantity starts at the smallest one the
+            // catalog sells — 1 would be refused for an addon sold from two units up.
+            $next[$addonCode] = max(1, $quantity ?? ($next[$addonCode] ?? \GraystackIT\MollieBilling\Support\AddonQuantities::min($this->catalog ?? app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class), $addonCode)));
 
             $payload = ['addons' => $next];
 

@@ -11,6 +11,7 @@ use GraystackIT\MollieBilling\Exceptions\SeatDowngradeRequiredException;
 use GraystackIT\MollieBilling\Exceptions\LocalSubscriptionUpgradeRequiresMolliePathException;
 use GraystackIT\MollieBilling\MollieBilling;
 use GraystackIT\MollieBilling\Services\Vat\VatCalculationService;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingMoney;
 use GraystackIT\MollieBilling\Support\BillingRoute;
 use GraystackIT\MollieBilling\Support\MollieCustomerResolver;
@@ -38,7 +39,7 @@ class UpgradeLocalToMollie
     }
 
     /**
-     * @param  array{plan_code:string,interval:string,addon_codes?:array<int,string>,extra_seats?:int,coupon_code?:?string,amount_gross:int}  $request
+     * @param  array{plan_code:string,interval:string,addon_codes?:array<int,string>,addon_quantities?:array<string,int>,extra_seats?:int,coupon_code?:?string,amount_gross:int}  $request
      * @return array{checkout_url:?string,payment_id:string}
      *
      * @throws LocalSubscriptionUpgradeRequiresMolliePathException When called on a non-local subscription
@@ -73,6 +74,17 @@ class UpgradeLocalToMollie
             throw new SeatDowngradeRequiredException($billable, $included + $extraSeats, $included);
         }
 
+        // Every path that sets a quantity checks it against the catalog's range — the
+        // webhook would otherwise create the subscription at whatever was asked for.
+        $orderedAddons = AddonQuantities::withQuantities((array) ($request['addon_codes'] ?? []), $request['addon_quantities'] ?? null);
+        // A quantity kept as held is not judged again — a narrowed range must not lock a
+        // free-plan customer out of upgrading.
+        AddonQuantities::assertSellable(
+            $this->catalog,
+            $orderedAddons,
+            AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes()),
+        );
+
         $amountGross = (int) $request['amount_gross'];
         $urlParams = MollieBilling::resolveUrlParameters($billable);
 
@@ -98,6 +110,9 @@ class UpgradeLocalToMollie
                 'plan_code' => $request['plan_code'],
                 'interval' => $request['interval'],
                 'addon_codes' => $request['addon_codes'] ?? [],
+                ...(AddonQuantities::aboveOne($orderedAddons) !== []
+                    ? ['addon_quantities' => AddonQuantities::aboveOne($orderedAddons)]
+                    : []),
                 'extra_seats' => $extraSeats,
                 'coupon_code' => $request['coupon_code'] ?? null,
                 'upgrade_from_local' => true,
@@ -135,7 +150,7 @@ class UpgradeLocalToMollie
     {
         $planCode = (string) $request['plan_code'];
         $interval = (string) $request['interval'];
-        $addonCodes = array_values((array) ($request['addon_codes'] ?? []));
+        $addonCodes = AddonQuantities::withQuantities((array) ($request['addon_codes'] ?? []), $request['addon_quantities'] ?? null);
         $couponCode = trim((string) ($request['coupon_code'] ?? ''));
 
         if ($couponCode === '') {
@@ -155,7 +170,8 @@ class UpgradeLocalToMollie
             subscriptionSpec: [
                 'plan_code' => $planCode,
                 'interval' => $interval,
-                'addon_codes' => $addonCodes,
+                'addon_codes' => AddonQuantities::codes($addonCodes),
+                'addon_quantities' => AddonQuantities::aboveOne($addonCodes),
                 'extra_seats' => $extraSeats,
                 'coupon_code' => $couponCode,
                 'upgrade_from_local' => true,
@@ -176,7 +192,9 @@ class UpgradeLocalToMollie
      * now. The webhook turns the rest of the grant into a plan waiver on the new Mollie
      * subscription — see `LocalToMollieUpgradeHandler` and `PlanWaiver`.
      *
-     * @param  array<int, string>  $addonCodes  the complete addon set after the purchase
+     * @param  array<int|string, mixed>  $addonCodes  the complete addon set after the purchase:
+     *                                                a list (quantities held, 1 for a new one)
+     *                                                or code => quantity
      * @param  int  $seats  the complete seat count after the purchase
      * @return array{checkout_url:?string,payment_id:string,amount_gross:int,amount_net:int}
      *
@@ -200,10 +218,17 @@ class UpgradeLocalToMollie
             throw new LocalSubscriptionUpgradeRequiresMolliePathException($billable, $planCode);
         }
 
-        $grantedAddons = array_values($billable->getActiveBillingAddonCodes());
-        $addonCodes = array_values(array_unique(array_map('strval', $addonCodes)));
+        // Both as code => quantity: what the gift holds is free at the quantity it holds,
+        // and units bought on top of a granted addon are paid like any extra.
+        $grantedAddons = AddonQuantities::resolve($billable, array_values($billable->getActiveBillingAddonCodes()));
+        $addonCodes = AddonQuantities::resolve($billable, $addonCodes);
 
-        foreach (array_diff($addonCodes, $grantedAddons) as $code) {
+        AddonQuantities::assertSellable($this->catalog, $addonCodes, $grantedAddons);
+
+        // Every addon the purchase adds or raises: more units of a granted addon are a sale
+        // like a new one, and the interval has to sell it. Kept quantities stay exempt.
+        foreach (AddonQuantities::expanded($grantedAddons, $addonCodes) as $code) {
+            $code = (string) $code;
             if (! $this->catalog->planAllowsAddon($planCode, $code)) {
                 throw new \GraystackIT\MollieBilling\Exceptions\AddonNotAllowedException($planCode, $code);
             }
@@ -287,7 +312,8 @@ class UpgradeLocalToMollie
                 'type' => 'subscription',
                 'plan_code' => $planCode,
                 'interval' => $interval,
-                'addon_codes' => $addonCodes,
+                'addon_codes' => AddonQuantities::codes($addonCodes),
+                ...(AddonQuantities::aboveOne($addonCodes) !== [] ? ['addon_quantities' => AddonQuantities::aboveOne($addonCodes)] : []),
                 'extra_seats' => $extraSeats,
                 'coupon_code' => null,
                 'upgrade_from_local' => true,
@@ -295,7 +321,8 @@ class UpgradeLocalToMollie
                 // addons are recorded here, at the moment the customer agreed to the
                 // price — they are what was free before anything was bought.
                 'keep_grant' => true,
-                'granted_addon_codes' => $grantedAddons,
+                'granted_addon_codes' => AddonQuantities::codes($grantedAddons),
+                ...(AddonQuantities::aboveOne($grantedAddons) !== [] ? ['granted_addon_quantities' => AddonQuantities::aboveOne($grantedAddons)] : []),
             ],
             sequenceType: 'first',
             customerId: $customerId,

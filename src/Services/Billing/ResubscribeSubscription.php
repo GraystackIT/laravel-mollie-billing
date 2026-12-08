@@ -192,7 +192,9 @@ class ResubscribeSubscription
         $spec = [
             'plan_code' => $planCode,
             'interval' => $interval,
-            'addon_codes' => $billable->getActiveBillingAddonCodes(),
+            // code => quantity: a list would be re-created at one unit each, and the
+            // registers bought on top dropped from the new subscription.
+            'addon_codes' => \GraystackIT\MollieBilling\Support\AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes()),
             'extra_seats' => $billable->getExtraBillingSeats(),
             'recurring_discount_net' => $recurringDiscountNet,
         ];

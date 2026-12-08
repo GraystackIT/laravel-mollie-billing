@@ -55,7 +55,76 @@ class SubscriptionChangeContext
          * switch walked past the guard while another change's payment was in flight.
          */
         public readonly bool $isPendingReapply = false,
+        /**
+         * Quantity per active addon before the change (code => quantity). Codes missing
+         * here count as 1 — every addon that is not quantifiable.
+         *
+         * @var array<string, int>
+         */
+        public readonly array $currentAddonQuantities = [],
+        /**
+         * Requested quantity per addon (code => quantity). Read through
+         * {@see newQuantities()}: `$newAddons` stays the list of codes the validator may
+         * still filter, and only the codes that survive it carry a quantity.
+         *
+         * @var array<string, int>
+         */
+        public array $newAddonQuantities = [],
     ) {}
+
+    /**
+     * Active addons before the change, with their quantities.
+     *
+     * @return array<string, int>
+     */
+    public function currentQuantities(): array
+    {
+        return self::quantitiesFor($this->currentAddons, $this->currentAddonQuantities);
+    }
+
+    /**
+     * Addons after the change, with their quantities.
+     *
+     * @return array<string, int>
+     */
+    public function newQuantities(): array
+    {
+        return self::quantitiesFor($this->newAddons, $this->newAddonQuantities);
+    }
+
+    /**
+     * Addons that stay active at a different quantity: code => [from, to].
+     *
+     * @return array<string, array{0: int, 1: int}>
+     */
+    public function changedQuantities(): array
+    {
+        $current = $this->currentQuantities();
+        $out = [];
+
+        foreach ($this->newQuantities() as $code => $quantity) {
+            if (isset($current[$code]) && $current[$code] !== $quantity) {
+                $out[$code] = [$current[$code], $quantity];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  array<int, string>  $codes
+     * @param  array<string, int>  $quantities
+     * @return array<string, int>
+     */
+    private static function quantitiesFor(array $codes, array $quantities): array
+    {
+        $out = [];
+        foreach ($codes as $code) {
+            $out[(string) $code] = max(1, (int) ($quantities[(string) $code] ?? 1));
+        }
+
+        return $out;
+    }
 
     /**
      * Serialize the context for storage in subscription_meta['pending_plan_change'].
@@ -73,6 +142,8 @@ class SubscriptionChangeContext
             'interval' => $this->newInterval,
             'seats' => $this->newSeats,
             'addons' => $this->newAddons,
+            'current_addon_quantities' => $this->currentQuantities(),
+            'addon_quantities' => $this->newQuantities(),
             'new_net' => $this->newNet,
             'prorata_charge_net' => $this->prorataChargeNet,
             'coupon_code' => $this->couponCode,
@@ -112,6 +183,8 @@ class SubscriptionChangeContext
             seatsExplicit: true, // Seats were pre-computed in Phase 1
             allowHiddenPlan: (bool) ($data['allow_hidden_plan'] ?? false),
             isPendingReapply: true,
+            currentAddonQuantities: (array) ($data['current_addon_quantities'] ?? []),
+            newAddonQuantities: (array) ($data['addon_quantities'] ?? []),
         );
     }
 }

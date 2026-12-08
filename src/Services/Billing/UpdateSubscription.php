@@ -12,11 +12,13 @@ use GraystackIT\MollieBilling\Enums\SubscriptionSource;
 use GraystackIT\MollieBilling\Enums\SubscriptionStatus;
 use GraystackIT\MollieBilling\Events\AddonDisabled;
 use GraystackIT\MollieBilling\Events\AddonEnabled;
+use GraystackIT\MollieBilling\Events\AddonQuantityChanged;
 use GraystackIT\MollieBilling\Events\PlanChanged;
 use GraystackIT\MollieBilling\Events\SeatsChanged;
 use GraystackIT\MollieBilling\Events\SubscriptionUpdated;
 use GraystackIT\MollieBilling\Exceptions\InvalidSubscriptionStateException;
 use GraystackIT\MollieBilling\Services\Wallet\WalletPlanChangeAdjuster;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingPolicy;
 use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\SubscriptionAmount;
@@ -235,6 +237,9 @@ class UpdateSubscription
         $seatsChanged = $newSeats !== $context->currentSeats;
         $addonsAdded = array_values(array_diff($newAddons, $context->currentAddons));
         $addonsRemoved = array_values(array_diff($context->currentAddons, $newAddons));
+        // An addon that stays but at another quantity (2 → 5 registers) is a change of its
+        // own: neither added nor removed, but priced and PATCHed like either.
+        $quantitiesChanged = $context->changedQuantities() !== [];
 
         // Coupon — validate all applied codes (stackable). NO redeem here yet:
         // the actual redemption depends on which path the update takes (sidegrade,
@@ -407,6 +412,7 @@ class UpdateSubscription
                 $meta['pending_plan_change'] = array_merge($context->toPendingArray(), [
                     'seats' => $newSeats,
                     'addons' => array_values($newAddons),
+                    'addon_quantities' => $context->newQuantities(),
                     'new_net' => $newNet,
                     'coupon_codes' => $dto->couponCodes,
                 ]);
@@ -423,6 +429,7 @@ class UpdateSubscription
                     'seatsChanged' => false,
                     'addonsAdded' => [],
                     'addonsRemoved' => [],
+                    'addonQuantitiesChanged' => [],
                     'couponApplied' => null,
                     'prorataChargeNet' => $context->prorataChargeNet,
                     'prorataCreditNet' => 0,
@@ -463,7 +470,7 @@ class UpdateSubscription
                 } else {
                     $cancelledAtMollie = $this->subscriptionPatcher->cancelForFreeDowngrade($billable);
                 }
-            } elseif ($context->isMollie && ! $prorataHandledByExecutor && ($context->planChanged || $context->intervalChanged || $seatsChanged || $addonsAdded || $addonsRemoved)) {
+            } elseif ($context->isMollie && ! $prorataHandledByExecutor && ($context->planChanged || $context->intervalChanged || $seatsChanged || $addonsAdded || $addonsRemoved || $quantitiesChanged)) {
                 // No money flow: PATCH directly via the patcher (sidegrade-style without Saldo-0 charge).
                 // Failures are queued for the RetrySubscriptionPatchJob — the local state still flips.
                 $intent = $this->buildIntent($billable, $context, $newSeats, $newAddons, $couponMarker);
@@ -644,6 +651,7 @@ class UpdateSubscription
                 }
 
                 $meta['seat_count'] = $newSeats;
+                $meta = AddonQuantities::writeToMeta($meta, $this->addonQuantities($billable, array_values($newAddons), $context->newAddonQuantities));
 
                 // A change that is in force with this write (nothing to wait for) ends the
                 // dunning of a paid period here; one that waits for its charge ends it in
@@ -1013,8 +1021,8 @@ class UpdateSubscription
             // prorata window for one unit while the recurring window billed three: the
             // preview quoted 27,00 for the addon, Mollie was asked for 9,00, and two thirds
             // of the old addon were never credited.
-            currentAddons: $this->addonQuantities($billable, $context->currentAddons),
-            newAddons: $this->addonQuantities($billable, array_values($newAddons)),
+            currentAddons: $this->addonQuantities($billable, $context->currentAddons, $context->currentAddonQuantities),
+            newAddons: $this->addonQuantities($billable, array_values($newAddons), $context->newAddonQuantities),
             forceResetStartDate: BillingPolicy::isPastDueReset($billable, $context->planChanged, $context->intervalChanged),
             couponMarker: $couponMarker,
         );
@@ -1076,15 +1084,22 @@ class UpdateSubscription
      * Mirrors `PreviewService::currentAddonQuantities()`, which has read the real value all
      * along — the divergence between the two is what made preview and charge disagree.
      *
+     * The context's quantities win: they are the ones the change asked for (a quantity
+     * change names its new quantity there). A code the context has none for — a pending
+     * change stored before quantities were carried — falls back to the billable's.
+     *
      * @param  array<int, string>  $codes
+     * @param  array<string, int>  $requested
      * @return array<string, int>
      */
-    private function addonQuantities(Billable $billable, array $codes): array
+    private function addonQuantities(Billable $billable, array $codes, array $requested = []): array
     {
         $out = [];
 
         foreach ($codes as $code) {
-            $out[(string) $code] = $billable->getBillingAddonQuantity((string) $code) ?: 1;
+            $out[(string) $code] = isset($requested[(string) $code]) && (int) $requested[(string) $code] > 0
+                ? (int) $requested[(string) $code]
+                : ($billable->getBillingAddonQuantity((string) $code) ?: 1);
         }
 
         return $out;
@@ -1235,7 +1250,7 @@ class UpdateSubscription
         );
         $discountReachedMollie = false;
 
-        if ($decision['isMollie'] && ($context->planChanged || $context->intervalChanged || $seatsChanged || $addonsAdded || $addonsRemoved)) {
+        if ($decision['isMollie'] && ($context->planChanged || $context->intervalChanged || $seatsChanged || $addonsAdded || $addonsRemoved || $context->changedQuantities() !== [])) {
             $intent = $this->buildIntent($billable, $context, $newSeats, $newAddons, $couponMarker);
             try {
                 $discountReachedMollie = $this->subscriptionPatcher->updateForIntent($billable, $intent) && $couponMarker !== null;
@@ -1283,6 +1298,7 @@ class UpdateSubscription
 
             $meta = $billable->getBillingSubscriptionMeta();
             $meta['seat_count'] = $newSeats;
+            $meta = AddonQuantities::writeToMeta($meta, $this->addonQuantities($billable, array_values($newAddons), $context->newAddonQuantities));
             $meta['pending_amount_net'] = $newNet;
             $meta['pending_amount_recorded_at'] = BillingTime::nowUtc()->toIso8601String();
 
@@ -1794,6 +1810,7 @@ class UpdateSubscription
         $currentInterval = $billable->getBillingSubscriptionInterval() ?? 'monthly';
         $currentSeats = $billable->getBillingSeatCount();
         $currentAddons = $billable->getActiveBillingAddonCodes();
+        $currentAddonQuantities = AddonQuantities::resolve($billable, $currentAddons);
 
         $newPlan = $dto->planCode ?? $currentPlan;
         $newInterval = $dto->interval ?? $currentInterval;
@@ -1809,9 +1826,14 @@ class UpdateSubscription
             $planChanged,
         );
 
-        $newAddons = $dto->addons !== null
-            ? $this->normalizeAddonCodes($dto->addons)
-            : $currentAddons;
+        // A list keeps the quantity each addon holds now (1 for one that is new); a
+        // `code => quantity` map names the quantity — which is how a quantity change is
+        // asked for. The quantities used to be thrown away here, so 3 → 5 registers read
+        // as "no change" and was never billed.
+        $newAddonQuantities = $dto->addons !== null
+            ? AddonQuantities::resolve($billable, $dto->addons)
+            : $currentAddonQuantities;
+        $newAddons = array_values(array_map('strval', array_keys($newAddonQuantities)));
 
         // A plan change that says nothing about addons keeps the ones the new plan allows
         // and drops the rest — which is what the preview has always shown the customer
@@ -1827,8 +1849,10 @@ class UpdateSubscription
             ));
         }
 
-        $newNet = SubscriptionAmount::net($this->catalog, $billable, $newPlan, $newInterval, $newSeats, $newAddons);
-        $currentNet = SubscriptionAmount::net($this->catalog, $billable, $currentPlan, $currentInterval, $currentSeats, $currentAddons);
+        $newAddonQuantities = array_intersect_key($newAddonQuantities, array_flip($newAddons));
+
+        $newNet = SubscriptionAmount::net($this->catalog, $billable, $newPlan, $newInterval, $newSeats, $newAddonQuantities);
+        $currentNet = SubscriptionAmount::net($this->catalog, $billable, $currentPlan, $currentInterval, $currentSeats, $currentAddonQuantities);
 
         $isMollie = $billable->getBillingSubscriptionSource() === SubscriptionSource::Mollie->value;
 
@@ -1839,7 +1863,8 @@ class UpdateSubscription
         $periodEnd = $billable->nextBillingDate();
 
         $hasChanges = $planChanged || $intervalChanged || $newSeats !== $currentSeats
-            || array_diff($newAddons, $currentAddons) || array_diff($currentAddons, $newAddons);
+            || array_diff($newAddons, $currentAddons) || array_diff($currentAddons, $newAddons)
+            || $newAddonQuantities != $currentAddonQuantities;
 
         $isPastDueReset = BillingPolicy::isPastDueReset($billable, $planChanged, $intervalChanged);
 
@@ -1891,6 +1916,8 @@ class UpdateSubscription
             couponCode: $dto->couponCode,
             seatsExplicit: $dto->seats !== null,
             allowHiddenPlan: $dto->allowHiddenPlan,
+            currentAddonQuantities: $currentAddonQuantities,
+            newAddonQuantities: $newAddonQuantities,
         );
     }
 
@@ -1915,6 +1942,11 @@ class UpdateSubscription
         foreach ($context->currentAddons as $code) {
             $code = (string) $code;
             $seatsBefore = SubscriptionAmount::addonChargedSeats($this->catalog, $code, $context->currentPlan, $context->currentInterval, $context->currentSeats);
+
+            [$fromQuantity, $toQuantity] = $context->changedQuantities()[$code] ?? [0, 0];
+            if ($toQuantity > 0 && $toQuantity < $fromQuantity) {
+                $fractions['addon:'.$code] = ($fromQuantity - $toQuantity) / $fromQuantity;
+            }
 
             if (in_array($code, $addonsRemoved, true)) {
                 $fractions['addon:'.$code] = 1.0;
@@ -1997,12 +2029,19 @@ class UpdateSubscription
             $announce(new AddonDisabled($billable, (string) $code));
         }
 
+        $quantitiesChanged = $context->changedQuantities();
+
+        foreach ($quantitiesChanged as $code => [$from, $to]) {
+            $announce(new AddonQuantityChanged($billable, (string) $code, $from, $to));
+        }
+
         $diff = [
             'planChanged' => $context->planChanged,
             'intervalChanged' => $context->intervalChanged,
             'seatsChanged' => $seatsChanged,
             'addonsAdded' => $addonsAdded,
             'addonsRemoved' => $addonsRemoved,
+            'addonQuantitiesChanged' => $quantitiesChanged,
         ];
 
         $announce(new SubscriptionUpdated($billable, $dto->toArray(), $diff));
@@ -2013,6 +2052,7 @@ class UpdateSubscription
             'seatsChanged' => $seatsChanged,
             'addonsAdded' => $addonsAdded,
             'addonsRemoved' => $addonsRemoved,
+            'addonQuantitiesChanged' => $quantitiesChanged,
             'couponApplied' => $couponApplied,
             'prorataChargeNet' => $context->prorataChargeNet,
             'prorataCreditNet' => $context->prorataCreditNet,
@@ -2022,30 +2062,6 @@ class UpdateSubscription
             'scheduledFor' => null,
             'events' => $events,
         ];
-    }
-
-    /**
-     * Normalize addon input: supports both a simple list of codes (['a', 'b'])
-     * and an associative quantity map (['a' => 1, 'b' => 0]).
-     *
-     * @param  array<int|string, int|string>  $addons
-     * @return array<int, string>
-     */
-    private function normalizeAddonCodes(array $addons): array
-    {
-        if ($addons === []) {
-            return [];
-        }
-
-        // Associative format: keys are addon codes, values are quantities.
-        if (! array_is_list($addons)) {
-            return array_values(
-                array_keys(array_filter($addons, fn ($q) => (int) $q > 0))
-            );
-        }
-
-        // Simple list of addon code strings.
-        return array_values($addons);
     }
 
     /**

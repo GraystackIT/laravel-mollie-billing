@@ -12,6 +12,7 @@ use GraystackIT\MollieBilling\Services\Vat\VatCalculationService;
 use GraystackIT\MollieBilling\Support\BillingPolicy;
 use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\ProrataLine;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\SubscriptionAmount;
 
 /**
@@ -309,7 +310,9 @@ class ProrataComposer
             return $charges;
         }
 
-        $newAddons = array_values(array_map('strval', array_keys(array_filter($intent->newAddons, fn ($q): bool => (int) $q > 0))));
+        // code => quantity: a plan waiver's ceiling covers a granted addon at the quantity
+        // of this configuration, not the one the billable holds now.
+        $newAddons = AddonQuantities::resolve(null, $intent->newAddons);
         $newNet = SubscriptionAmount::net($this->catalog, $intent->billable, $intent->newPlan, $intent->newInterval, $intent->newSeats, $newAddons);
 
         $discount = $coupons->computeMarkerDiscount($intent->billable, $newNet, [
@@ -320,7 +323,7 @@ class ProrataComposer
         ]);
 
         if (! $wholeConfiguration) {
-            $currentAddons = array_values(array_map('strval', array_keys(array_filter($intent->currentAddons, fn ($q): bool => (int) $q > 0))));
+            $currentAddons = AddonQuantities::resolve(null, $intent->currentAddons);
             $currentNet = SubscriptionAmount::net($this->catalog, $intent->billable, $intent->currentPlan, $intent->currentInterval, $intent->currentSeats, $currentAddons);
 
             $discount -= $coupons->computeMarkerDiscount($intent->billable, $currentNet, [
@@ -547,7 +550,7 @@ class ProrataComposer
                 $intent->currentPlan,
                 $intent->currentInterval,
                 $intent->currentSeats,
-                array_map('strval', array_keys($intent->currentAddons)),
+                $intent->currentAddons,
             );
             $currentDiscount = $currentNet > 0
                 ? min($currentNet, app(\GraystackIT\MollieBilling\Services\Billing\CouponService::class)->computeMarkerDiscount($intent->billable, $currentNet))
@@ -693,10 +696,22 @@ class ProrataComposer
      */
     private function paidLineNet(BillingInvoice $invoice, array $line): int
     {
+        return $this->lineShares($invoice, $line)['paid'];
+    }
+
+    /**
+     * What of a charge line was paid, and what a reduction naming it (a plan waiver) took
+     * off it — see {@see paidLineNet()}.
+     *
+     * @param  array<string, mixed>  $line
+     * @return array{paid: int, waived: int}
+     */
+    private function lineShares(BillingInvoice $invoice, array $line): array
+    {
         $lineNet = (int) ($line['amount_net'] ?? $line['total_net'] ?? 0);
 
         if ($lineNet <= 0) {
-            return $lineNet;
+            return ['paid' => $lineNet, 'waived' => 0];
         }
 
         // A reduction that names what it reduces is taken off exactly those lines first.
@@ -713,6 +728,8 @@ class ProrataComposer
 
         /** @var array<string, int> $chargeByKey */
         $chargeByKey = [];
+        /** @var array<string, int> $quantityByKey  units an addon line bills */
+        $quantityByKey = [];
         /** @var list<array{amount: int, targets: list<string>}> $targeted */
         $targeted = [];
         /** @var list<array{amount: int, by: array<string, int|float|string>}> $exactReductions */
@@ -732,6 +749,9 @@ class ProrataComposer
                     $charges += $net;
                     $key = self::lineKey($other);
                     $chargeByKey[$key] = ($chargeByKey[$key] ?? 0) + $net;
+                    if (($other['kind'] ?? null) === 'addon') {
+                        $quantityByKey[$key] = ($quantityByKey[$key] ?? 0) + max(1, (int) ($other['quantity'] ?? 1));
+                    }
                 }
 
                 continue;
@@ -751,7 +771,14 @@ class ProrataComposer
             $targets = array_values(array_filter(array_map('strval', (array) ($other['applies_to'] ?? []))));
 
             if ($targets !== []) {
-                $targeted[] = ['amount' => -$net, 'targets' => $targets];
+                $targeted[] = [
+                    'amount' => -$net,
+                    'targets' => $targets,
+                    // The units of each addon the gift included (written since quantities
+                    // exist). Older invoices bill one unit of every addon, which is all a
+                    // gift could include then.
+                    'granted' => array_map('intval', (array) ($other['applies_to_quantities'] ?? [])),
+                ];
             } else {
                 $reductions += -$net;
             }
@@ -780,38 +807,61 @@ class ProrataComposer
             $reductions += $left;
         }
 
+        $waived = 0;
+
         foreach ($targeted as $reduction) {
-            $base = 0;
+            // Placed on the lines it names in their order — the plan first, then each
+            // granted addon — not spread over them in proportion. A waiver is the plan
+            // plus the units the gift included: with one register given and two bought
+            // on top it is 50.00 + 15.00, and spread over the plan and all three registers
+            // it called the two bought ones mostly unpaid. Removing them credited 6.09
+            // instead of 19.29.
+            $left = $reduction['amount'];
+
             foreach ($reduction['targets'] as $key) {
-                $base += $chargeByKey[$key] ?? 0;
+                $base = $chargeByKey[$key] ?? 0;
+                $limit = $base;
+
+                // No more on an addon than its granted units: with two addons given and
+                // three units of the first held, the rest of the waiver otherwise landed
+                // on the first addon's bought units and called the second one paid.
+                $code = str_contains($key, ':') ? substr($key, (int) strpos($key, ':') + 1) : null;
+                $held = $code !== null ? ($quantityByKey['addon:'.$code] ?? 0) : 0;
+                if ($code !== null && isset($reduction['granted'][$code]) && $held > 0) {
+                    $limit = (int) round($base * min(1, $reduction['granted'][$code] / $held));
+                }
+
+                $placed = min($left, $limit);
+
+                if ($placed <= 0) {
+                    continue;
+                }
+
+                $left -= $placed;
+                $charges -= $placed;
+
+                if ($key === $own) {
+                    // This line's part of what was placed on its key.
+                    $share = (int) round($placed * $lineNet / $base);
+                    $ownAfterTargeted -= $share;
+                    $waived += $share;
+                }
             }
 
             // Whatever it cannot place on its own lines is an ordinary reduction.
-            $placed = min($reduction['amount'], $base);
-            $reductions += $reduction['amount'] - $placed;
-
-            if ($placed <= 0 || $base <= 0) {
-                continue;
-            }
-
-            $charges -= $placed;
-
-            if (in_array($own, $reduction['targets'], true)) {
-                // This line's share of the targeted reduction, in proportion to the
-                // lines it names.
-                $ownAfterTargeted -= (int) round($placed * $lineNet / $base);
-            }
+            $reductions += $left;
         }
 
         $ownAfterTargeted = max(0, $ownAfterTargeted);
+        $waived = min($waived, $lineNet);
 
         if ($reductions <= 0 || $charges <= 0) {
-            return $ownAfterTargeted;
+            return ['paid' => $ownAfterTargeted, 'waived' => $waived];
         }
 
         $paid = max(0, $charges - $reductions);
 
-        return (int) round($ownAfterTargeted * $paid / $charges);
+        return ['paid' => (int) round($ownAfterTargeted * $paid / $charges), 'waived' => $waived];
     }
 
     /**
@@ -1126,7 +1176,7 @@ class ProrataComposer
             $takeQty = min($remaining, $availableQty);
 
             // See seatsRefundLines(): the quantity is consumed only once a line exists.
-            $line = $this->buildRefundLine($invoice, $idx, 'addon', $code, $takeQty);
+            $line = $this->buildRefundLine($invoice, $idx, 'addon', $code, $takeQty, null, $availableQty);
             $balance = $this->balanceRefundLines($invoice, $idx, 'addon', $code, $takeQty);
             if ($line !== null || $balance !== []) {
                 $remaining -= $takeQty;
@@ -1341,7 +1391,7 @@ class ProrataComposer
             $intent->currentPlan,
             $intent->currentInterval,
             $intent->currentSeats,
-            array_map('strval', array_keys(array_filter($intent->currentAddons, fn ($q): bool => (int) $q > 0))),
+            $intent->currentAddons,
         );
 
         if ($currentNet <= 0) {
@@ -1460,7 +1510,7 @@ class ProrataComposer
      * Returns null if nothing is left open on the original invoice (e.g. after a
      * previous goodwill full refund). Callers filter null.
      */
-    private function buildRefundLine(BillingInvoice $invoice, int $idx, string $kind, ?string $code, int $quantity, ?int $ofQuantity = null): ?ProrataLine
+    private function buildRefundLine(BillingInvoice $invoice, int $idx, string $kind, ?string $code, int $quantity, ?int $ofQuantity = null, ?int $remainingQuantity = null): ?ProrataLine
     {
         $line = $invoice->lineItem($idx);
         if ($line === null) {
@@ -1471,8 +1521,29 @@ class ProrataComposer
         // quantity — a balance line is one position for the units of the renewal line it
         // completes ({@see balanceRefundLines()}).
         $originalQty = max(1, $ofQuantity ?? (int) ($line['quantity'] ?? 1));
-        $originalCashNet = $this->paidLineNet($invoice, $line);
+        ['paid' => $originalCashNet, 'waived' => $waivedNet] = $this->lineShares($invoice, $line);
         $vatRate = (float) ($line['vat_rate'] ?? 0);
+
+        // Units of an addon a gift includes are the ones kept last: the customer gives
+        // back what they bought before what they were given. The paid units are the pool
+        // a credit comes from; once they are used up, a unit given back was a free one.
+        $paidUnits = $originalQty;
+        $creditedUnits = $quantity;
+        $lineNet = (int) ($line['amount_net'] ?? $line['total_net'] ?? 0);
+
+        if ($kind === 'addon' && $ofQuantity === null && $waivedNet > 0 && $lineNet > 0) {
+            // Only units waived in full count as given: a waiver that covers part of a unit
+            // (the plan moved and the waiver's ceiling with it) leaves that unit's paid part
+            // creditable. The tolerance is the rounding of the waiver's share per unit.
+            $waivedUnits = min($originalQty, intdiv(($waivedNet + $originalQty) * $originalQty, $lineNet));
+            $paidUnits = $originalQty - $waivedUnits;
+            $alreadyGivenBack = max(0, $originalQty - ($remainingQuantity ?? $originalQty));
+            $creditedUnits = min($quantity, max(0, $paidUnits - $alreadyGivenBack));
+        }
+
+        if ($paidUnits <= 0 || $creditedUnits <= 0) {
+            $originalCashNet = 0;
+        }
 
         // Resolve period with fallback to billable period (for legacy invoices without line/invoice period).
         /** @var Billable&\Illuminate\Database\Eloquent\Model $billable */
@@ -1525,10 +1596,10 @@ class ProrataComposer
         // out came to 556 for a seat that was paid 500. The plan path already caps at the
         // right granularity ({@see planRefundLine()}); the per-invoice pool bounds the
         // invoice total, so it does not catch a single inflated unit either.
-        $refundableShare = (int) floor($originalCashNet * $quantity / $originalQty);
+        $refundableShare = (int) floor($originalCashNet * $creditedUnits / $paidUnits);
 
         $refundNet = min(
-            (int) round($originalCashNet * $quantity / $originalQty * $factor),
+            (int) round($originalCashNet * $creditedUnits / $paidUnits * $factor),
             $refundableShare,
         );
         if ($refundNet <= 0) {

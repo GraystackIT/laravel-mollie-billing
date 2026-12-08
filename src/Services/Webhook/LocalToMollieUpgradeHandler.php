@@ -45,7 +45,11 @@ class LocalToMollieUpgradeHandler
 
         $planCode = (string) ($metadata['plan_code'] ?? '');
         $interval = (string) ($metadata['interval'] ?? 'monthly');
-        $addonCodes = (array) ($metadata['addon_codes'] ?? []);
+        // code => quantity as paid for, never what the Local row still holds.
+        $addonCodes = \GraystackIT\MollieBilling\Support\AddonQuantities::withQuantities(
+            (array) ($metadata['addon_codes'] ?? []),
+            $metadata['addon_quantities'] ?? null,
+        );
         $extraSeats = (int) ($metadata['extra_seats'] ?? 0);
 
         if ($planCode === '') {
@@ -410,10 +414,17 @@ class LocalToMollieUpgradeHandler
             return null;
         }
 
-        $granted = array_values(array_intersect(
-            array_map('strval', (array) ($metadata['granted_addon_codes'] ?? [])),
-            $addonCodes,
-        ));
+        // What the gift held, at the quantity it held, and only what is still bought.
+        $bought = \GraystackIT\MollieBilling\Support\AddonQuantities::resolve(null, $addonCodes);
+        $granted = [];
+        foreach (\GraystackIT\MollieBilling\Support\AddonQuantities::resolve(null, \GraystackIT\MollieBilling\Support\AddonQuantities::withQuantities(
+            (array) ($metadata['granted_addon_codes'] ?? []),
+            $metadata['granted_addon_quantities'] ?? null,
+        )) as $code => $quantity) {
+            if (isset($bought[$code])) {
+                $granted[$code] = min($quantity, $bought[$code]);
+            }
+        }
 
         $seats = $this->catalog->includedSeats($planCode) + max(0, $extraSeats);
 
@@ -452,6 +463,7 @@ class LocalToMollieUpgradeHandler
             'code' => (string) $coupon->code,
             'until' => $grantEndsAt,
             'applies_to' => PlanWaiver::appliesTo($this->planWaiver->marker($billable) ?? [], $addonCodes),
+            'applies_to_quantities' => PlanWaiver::grantedAddons($this->planWaiver->marker($billable) ?? []),
         ];
     }
 
@@ -476,6 +488,7 @@ class LocalToMollieUpgradeHandler
             // Which lines this takes off — a later prorata credit reads it, so the free
             // plan is not credited and the paid extras are credited in full.
             'applies_to' => $waiver['applies_to'] ?? ['plan'],
+            'applies_to_quantities' => $waiver['applies_to_quantities'] ?? [],
         ]];
     }
 

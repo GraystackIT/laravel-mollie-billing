@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static iterable notifyAdmin()
  * @method static \GraystackIT\MollieBilling\IpGeolocation\IpGeolocationManager ipGeolocation()
  * @method static \GraystackIT\MollieBilling\Features\FeatureAccess features()
+ * @method static int capacity(string $capacityKey, ?\GraystackIT\MollieBilling\Contracts\Billable $billable = null)
  * @method static \GraystackIT\MollieBilling\Services\Billing\CouponService coupons()
  * @method static \GraystackIT\MollieBilling\Services\Billing\UpdateSubscription subscriptions()
  * @method static \GraystackIT\MollieBilling\Services\Billing\PreviewService preview()

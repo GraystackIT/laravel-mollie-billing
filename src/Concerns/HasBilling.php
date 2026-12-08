@@ -319,6 +319,61 @@ trait HasBilling
     protected static function bootHasBilling(): void
     {
         static::addGlobalScope(new \GraystackIT\MollieBilling\Scopes\BillingScope);
+
+        // A quantity only means something while its addon is active. Every write of the
+        // active set — a change, a grant revoked or ended, the overage job, an app's own
+        // forceFill — drops the quantities of the addons it removed, so an addon given
+        // back later starts again at one unit instead of at the five it once had.
+        //
+        // After the save, on the row re-read under a lock — not by rewriting the in-memory
+        // `subscription_meta` in `saving`: that wrote the caller's snapshot of every other
+        // key back as well, and a save that never touched the meta (a grant revoked from a
+        // stale instance) erased what a webhook had written in the meantime.
+        static::saved(static function (\Illuminate\Database\Eloquent\Model $model): void {
+            if (! $model->wasChanged('active_addon_codes')) {
+                return;
+            }
+
+            \Illuminate\Support\Facades\DB::transaction(static function () use ($model): void {
+                $locked = $model->newQuery()
+                    ->withoutGlobalScope(\GraystackIT\MollieBilling\Scopes\BillingScope::class)
+                    ->whereKey($model->getKey())
+                    ->lockForUpdate()
+                    ->first();
+
+                if (! $locked instanceof \Illuminate\Database\Eloquent\Model) {
+                    return;
+                }
+
+                $meta = (array) ($locked->getAttribute('subscription_meta') ?? []);
+                $quantities = $meta[\GraystackIT\MollieBilling\Support\AddonQuantities::META_KEY] ?? null;
+
+                if (! is_array($quantities) || $quantities === []) {
+                    return;
+                }
+
+                $active = array_map('strval', (array) ($locked->getAttribute('active_addon_codes') ?? []));
+                $kept = array_intersect_key($quantities, array_flip($active));
+
+                if ($kept === $quantities) {
+                    return;
+                }
+
+                if ($kept === []) {
+                    unset($meta[\GraystackIT\MollieBilling\Support\AddonQuantities::META_KEY]);
+                } else {
+                    $meta[\GraystackIT\MollieBilling\Support\AddonQuantities::META_KEY] = $kept;
+                }
+
+                // Quietly: this write must not run the hook again.
+                $locked->forceFill(['subscription_meta' => $meta])->saveQuietly();
+
+                // The caller's instance carries the committed meta, clean — a later save
+                // on it must not write its older copy back.
+                $model->setAttribute('subscription_meta', $meta);
+                $model->syncOriginalAttribute('subscription_meta');
+            });
+        });
     }
 
     /**
@@ -675,7 +730,68 @@ trait HasBilling
      */
     public function getBillingAddonQuantity(string $addonCode): int
     {
-        return in_array($addonCode, $this->getActiveBillingAddonCodes(), true) ? 1 : 0;
+        if (! in_array($addonCode, $this->getActiveBillingAddonCodes(), true)) {
+            return 0;
+        }
+
+        return max(1, (int) (\GraystackIT\MollieBilling\Support\AddonQuantities::stored($this)[$addonCode] ?? 1));
+    }
+
+    /**
+     * Book an addon at a quantity (0 disables it). Prorated and PATCHed like any addon change.
+     *
+     * @param  array<int, string>|null  $couponCodes
+     * @return array<string, mixed>
+     */
+    public function setBillingAddonQuantity(string $addonCode, int $quantity, ?string $couponCode = null, ?array $couponCodes = null): array
+    {
+        return app(\GraystackIT\MollieBilling\Services\Billing\SetAddonQuantity::class)
+            ->handle($this, $addonCode, $quantity, $couponCode, $couponCodes);
+    }
+
+    // ── Capacities ──
+
+    /**
+     * How much of a capacity the subscription holds: what the plan includes plus what the
+     * active addons grant per unit times their quantity — e.g. 3 registers in the plan +
+     * 2 × "extra register" = 5.
+     */
+    public function getBillingCapacity(string $capacityKey): int
+    {
+        // Without a plan there is no subscription: what addons once granted is gone too.
+        if ((string) ($this->getBillingSubscriptionPlanCode() ?? '') === '') {
+            return 0;
+        }
+
+        return \GraystackIT\MollieBilling\Support\AddonQuantities::capacity(
+            app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class),
+            $this,
+            (string) ($this->getBillingSubscriptionPlanCode() ?? ''),
+            $this->getActiveBillingAddonCodes(),
+            $capacityKey,
+        );
+    }
+
+    /**
+     * Every capacity the subscription holds anything of, with where it comes from.
+     *
+     * @return array<string, array{included: int, addons: array<string, int>, total: int}>
+     */
+    public function getBillingCapacities(): array
+    {
+        return \GraystackIT\MollieBilling\Support\AddonQuantities::capacitiesOf(
+            app(\GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface::class),
+            $this,
+        );
+    }
+
+    /**
+     * Whether `$add` more units fit next to the `$inUse` the app counts — the app knows how
+     * many registers exist, the package knows how many are paid for.
+     */
+    public function hasBillingCapacityFor(string $capacityKey, int $inUse, int $add = 1): bool
+    {
+        return $inUse + max(0, $add) <= $this->getBillingCapacity($capacityKey);
     }
 
     // ── Overage policy ──
@@ -1071,9 +1187,9 @@ trait HasBilling
     /**
      * @param  array<int, string>|null  $couponCodes  Multiple stackable coupon codes; takes precedence over $couponCode.
      */
-    public function enableBillingAddon(string $addonCode, ?string $couponCode = null, ?array $couponCodes = null): void
+    public function enableBillingAddon(string $addonCode, ?string $couponCode = null, ?array $couponCodes = null, ?int $quantity = null): void
     {
-        app(EnableAddon::class)->handle($this, $addonCode, $couponCode, $couponCodes);
+        app(EnableAddon::class)->handle($this, $addonCode, $couponCode, $couponCodes, $quantity);
     }
 
     public function disableBillingAddon(string $addonCode): void

@@ -159,7 +159,7 @@ it('keeps input only: no price, no discount amount, no VIES verdict, no billable
 
     expect(array_keys($data))->each->toBeIn([
         'step', 'custom_steps', 'company_name', 'billing_street', 'billing_postal_code', 'billing_city',
-        'billing_country', 'vat_number', 'plan_code', 'interval', 'addon_codes', 'extra_seats', 'coupon_code',
+        'billing_country', 'vat_number', 'plan_code', 'interval', 'addon_codes', 'addon_quantities', 'extra_seats', 'coupon_code',
     ])
         ->and($data['coupon_code'])->toBe('TEN')
         ->and(json_encode($data))->not->toContain('discount_net')

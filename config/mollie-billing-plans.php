@@ -112,6 +112,33 @@ return [
         ],
     ],
 
+    // Quantifiable addons and capacities. An addon with `quantity` can be booked any
+    // number of times (min..max; null = no limit) and moved up or down later — the
+    // difference is prorated like any addon change. `grants_capacity` says what ONE unit
+    // adds; a plan's `included_capacities` what it comes with. The app reads the total with
+    // `$billable->getBillingCapacity('registers')` (plan + Σ addon quantity × grant).
+    //
+    // 'capacities' => [
+    //     'registers' => ['name' => 'Registers'],
+    //     'booking_lines' => ['name' => 'Booking lines'],
+    // ],
+    // 'plans' => ['pos' => [… 'included_capacities' => ['registers' => 3, 'booking_lines' => 100],
+    //     'allowed_addons' => ['extra-register', 'booking-lines-pack']]],
+    // 'addons' => [
+    //     'extra-register' => [
+    //         'name' => 'Extra register',
+    //         'quantity' => ['min' => 1, 'max' => null],
+    //         'grants_capacity' => ['registers' => 1],
+    //         'intervals' => ['monthly' => ['price_net' => 1500], 'yearly' => ['price_net' => 15000]],
+    //     ],
+    //     'booking-lines-pack' => [
+    //         'name' => '50 booking lines',
+    //         'quantity' => ['min' => 1, 'max' => 20],
+    //         'grants_capacity' => ['booking_lines' => 50],
+    //         'intervals' => ['monthly' => ['price_net' => 900]],
+    //     ],
+    // ],
+
     'product_groups' => [
         // 'top-ups'  => ['name' => 'Top-Ups',  'sort' => 1],
         // 'services' => ['name' => 'Services', 'sort' => 2],

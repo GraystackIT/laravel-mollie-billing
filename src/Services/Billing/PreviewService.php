@@ -11,6 +11,7 @@ use GraystackIT\MollieBilling\Exceptions\InvalidCouponException;
 use GraystackIT\MollieBilling\Models\BillingInvoice;
 use GraystackIT\MollieBilling\Services\Vat\VatCalculationService;
 use GraystackIT\MollieBilling\Services\Wallet\WalletUsageService;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingMoney;
 use GraystackIT\MollieBilling\Support\BillingPolicy;
 use GraystackIT\MollieBilling\Support\BillingTime;
@@ -70,7 +71,9 @@ class PreviewService
         // was quoted against the plan alone (−5,80 shown, −6,80 charged), and with another
         // addon already active the composer emitted refund lines for one the customer was
         // keeping.
-        $newAddons = self::normalizeAddonQuantities($dto->addons) ?? $currentAddons;
+        $newAddons = $dto->addons !== null
+            ? AddonQuantities::resolve($billable, $dto->addons)
+            : $currentAddons;
 
         if ($planChanged) {
             $filteredAddons = [];
@@ -215,6 +218,17 @@ class PreviewService
         // Prorata
         $intervalChanged = $dto->interval !== null && $dto->interval !== $currentInterval;
 
+        // Added, or kept at a higher quantity — what the validator counts as an expansion.
+        $expandedAddons = AddonQuantities::expanded(AddonQuantities::resolve(null, $currentAddons), self::activeQuantities($newAddons));
+
+        // A quantity the catalog does not sell is refused by the validator; quoted, it
+        // would show a price for a change that cannot be made.
+        try {
+            AddonQuantities::assertSellable($this->catalog, self::activeQuantities($newAddons), AddonQuantities::resolve(null, $currentAddons));
+        } catch (\GraystackIT\MollieBilling\Exceptions\AddonQuantityOutOfRangeException $e) {
+            $errors[] = ['type' => 'addon_quantity_out_of_range', 'message' => \GraystackIT\MollieBilling\Support\ExceptionMessage::for($e)];
+        }
+
         // Adding seats or a paid addon while past due is refused by the validator; the
         // preview says so as a blocking error instead of quoting "0.00 due now".
         try {
@@ -224,7 +238,7 @@ class PreviewService
                 $dto->seats !== null,
                 $currentSeats,
                 $newSeats,
-                array_values(array_diff(array_map('strval', array_keys(array_filter($newAddons, fn ($q): bool => (int) $q > 0))), array_keys($currentAddons))),
+                $expandedAddons,
                 $newInterval,
             );
         } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException $e) {
@@ -240,7 +254,7 @@ class PreviewService
                 $dto->seats !== null,
                 $currentSeats,
                 $newSeats,
-                array_values(array_diff(array_map('strval', array_keys(array_filter($newAddons, fn ($q): bool => (int) $q > 0))), array_keys($currentAddons))),
+                $expandedAddons,
                 $newInterval,
             );
         } catch (\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException $e) {
@@ -360,7 +374,8 @@ class PreviewService
                 // plan line of the plan the customer is moving TO.
                 'plan_code' => $newPlan,
                 'interval' => $newInterval,
-                'addon_codes' => array_map('strval', array_keys($newAddons)),
+                // code => quantity: the waiver's ceiling at the quantities previewed.
+                'addon_codes' => self::activeQuantities($newAddons),
                 'seats' => $newSeats,
             ])
             : 0;
@@ -418,9 +433,8 @@ class PreviewService
                 $billable,
                 $newPlan,
                 $newInterval,
-                // Codes, not the code => quantity map: SubscriptionAmount::lineItems()
-                // iterates the values and reads each quantity off the billable.
-                array_keys($newAddons),
+                // The code => quantity map: a quantity change prices the NEW quantity.
+                self::activeQuantities($newAddons),
                 max(0, $newSeats - $newIncludedSeats),
                 $netForRecurring,
             ),
@@ -793,9 +807,7 @@ class PreviewService
      * pricing was the occasion), and the preview is the one that is shown to the customer
      * before the money moves.
      *
-     * @param  array<string, int>  $addons  code => quantity; only the codes are used —
-     *                                      quantities are read off the billable, as
-     *                                      everywhere else
+     * @param  array<string, int>  $addons  code => quantity
      */
     private function computeAmountNet(
         Billable $billable,
@@ -804,7 +816,7 @@ class PreviewService
         int $seats,
         array $addons,
     ): int {
-        return SubscriptionAmount::net($this->catalog, $billable, $planCode, $interval, $seats, self::activeCodes($addons));
+        return SubscriptionAmount::net($this->catalog, $billable, $planCode, $interval, $seats, self::activeQuantities($addons));
     }
 
     /**
@@ -827,7 +839,7 @@ class PreviewService
 
         $items = [];
 
-        foreach (SubscriptionAmount::lineItems($this->catalog, $billable, $planCode, $interval, $extraSeats, self::activeCodes($addons)) as $line) {
+        foreach (SubscriptionAmount::lineItems($this->catalog, $billable, $planCode, $interval, $extraSeats, self::activeQuantities($addons)) as $line) {
             $isSeatLine = $line['kind'] === 'seats';
 
             // A plan that sells no extra seats shows no seat line, as before.
@@ -849,37 +861,11 @@ class PreviewService
 
     /**
      * @param  array<string, int>  $addons
-     * @return array<int, string>
+     * @return array<string, int>
      */
-    private static function activeCodes(array $addons): array
+    private static function activeQuantities(array $addons): array
     {
-        return array_values(array_map('strval', array_keys(array_filter($addons, static fn ($qty): bool => (int) $qty > 0))));
-    }
-
-    /**
-     * Bring an `addons` payload into the one shape this service reads: code => quantity.
-     *
-     * Mirrors `UpdateSubscription::normalizeAddonCodes()`, which accepts both forms.
-     *
-     * @param  array<int|string, mixed>|null  $addons
-     * @return array<string, int>|null
-     */
-    private static function normalizeAddonQuantities(?array $addons): ?array
-    {
-        if ($addons === null) {
-            return null;
-        }
-
-        if (array_is_list($addons)) {
-            return array_fill_keys(array_map('strval', $addons), 1);
-        }
-
-        $normalised = [];
-        foreach ($addons as $code => $quantity) {
-            $normalised[(string) $code] = (int) $quantity;
-        }
-
-        return $normalised;
+        return AddonQuantities::resolve(null, array_is_list($addons) ? [] : $addons);
     }
 
     /**
@@ -887,11 +873,6 @@ class PreviewService
      */
     private function currentAddonQuantities(Billable $billable): array
     {
-        $out = [];
-        foreach ($billable->getActiveBillingAddonCodes() as $code) {
-            $out[$code] = $billable->getBillingAddonQuantity($code) ?: 1;
-        }
-
-        return $out;
+        return AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes());
     }
 }

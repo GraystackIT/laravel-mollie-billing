@@ -8,6 +8,7 @@ use GraystackIT\MollieBilling\Contracts\Billable;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 use GraystackIT\MollieBilling\Enums\SubscriptionStatus;
 use GraystackIT\MollieBilling\Exceptions\SubscriptionChangeInProgressException;
+use GraystackIT\MollieBilling\Support\AddonQuantities;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 
@@ -53,7 +54,8 @@ class StartGrantExtrasPurchase
      * Whether this exact change would cost anything — i.e. needs the purchase at all.
      * A free addon or a seat count inside the plan's included seats does not.
      *
-     * @param  array<int, string>  $addonCodes  the complete addon set after the change
+     * @param  array<int|string, mixed>  $addonCodes  the complete addon set after the change:
+     *                                                list (quantities held) or code => quantity
      */
     public function needsPayment(Billable $billable, array $addonCodes, int $seats): bool
     {
@@ -68,8 +70,11 @@ class StartGrantExtrasPurchase
             return true;
         }
 
-        foreach (array_diff($addonCodes, $billable->getActiveBillingAddonCodes()) as $code) {
-            if (! $this->catalog->addonIsFree((string) $code, $interval)) {
+        // A new paid addon, or more units of one than the gift holds.
+        $held = AddonQuantities::resolve($billable, array_values($billable->getActiveBillingAddonCodes()));
+
+        foreach (AddonQuantities::resolve($billable, $addonCodes) as $code => $quantity) {
+            if ($quantity > ($held[$code] ?? 0) && ! $this->catalog->addonIsFree((string) $code, $interval)) {
                 return true;
             }
         }
@@ -85,7 +90,8 @@ class StartGrantExtrasPurchase
      * reported as a duplicate after the money has moved. The lock covers the first; the
      * payment on record (`PendingFirstPayment`) the second.
      *
-     * @param  array<int, string>  $addonCodes  the complete addon set after the purchase
+     * @param  array<int|string, mixed>  $addonCodes  the complete addon set after the purchase:
+     *                                                list (quantities held) or code => quantity
      *
      * @throws SubscriptionChangeInProgressException when a purchase is already being started
      * @throws \GraystackIT\MollieBilling\Exceptions\PendingPaymentForAnotherOrderException when an
@@ -112,11 +118,13 @@ class StartGrantExtrasPurchase
             // buy again is sequential and passes it. The payment on record is this
             // purchase while it is open for the same extras; see PendingFirstPayment.
             $plan = (string) ($billable->getBillingSubscriptionPlanCode() ?? '');
+            $addons = AddonQuantities::resolve($billable, $addonCodes);
             $included = $plan !== '' ? $this->catalog->includedSeats($plan) : 0;
             $reusable = $this->pendingFirstPayment->redirectFor($billable, [
                 'plan_code' => $plan,
                 'interval' => (string) ($billable->getBillingSubscriptionInterval() ?? 'monthly'),
-                'addon_codes' => array_values(array_unique(array_map('strval', $addonCodes))),
+                'addon_codes' => AddonQuantities::codes($addons),
+                'addon_quantities' => AddonQuantities::aboveOne($addons),
                 'extra_seats' => max($seats, $included, $billable->getUsedBillingSeats()) - $included,
                 'coupon_code' => null,
                 'upgrade_from_local' => true,
@@ -127,7 +135,7 @@ class StartGrantExtrasPurchase
                 return $reusable;
             }
 
-            $result = $this->upgrade->handleKeepingGrant($billable, $addonCodes, $seats);
+            $result = $this->upgrade->handleKeepingGrant($billable, $addons, $seats);
 
             if (! empty($result['payment_id'])) {
                 $billable->recordPendingFirstPayment((string) $result['payment_id']);

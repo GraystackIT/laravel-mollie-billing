@@ -889,6 +889,7 @@ class CheckConfigCommand extends Command
         $this->validatePlans($scope, $plans, $featureKeys, $addonKeys);
         $this->validateAddons($scope, $addons, $featureKeys);
         $this->warnAboutUnreachableAddonSeatPrices($scope, $plans, $addons);
+        $this->validateCapacities($scope, $plans, $addons, (array) config('mollie-billing-plans.capacities', []));
         $this->validateProducts($scope, $products, $groupKeys, $plans);
         $this->validateUsageTypes($scope, $plans);
 
@@ -1234,6 +1235,12 @@ class CheckConfigCommand extends Command
         foreach ($addons as $code => $addon) {
             $where = "addons.{$code}";
 
+            // PHP turns the key "0" into the integer 0, and a code => quantity map keyed
+            // 0, 1, … reads as a list of codes (AddonQuantities::resolve()).
+            if (is_int($code) || ctype_digit((string) $code)) {
+                $this->addError($scope, "{$where}: an addon code must not be a number.");
+            }
+
             if (! is_array($addon)) {
                 $this->addError($scope, "{$where} must be an array.");
 
@@ -1245,7 +1252,8 @@ class CheckConfigCommand extends Command
             }
 
             $features = (array) ($addon['feature_keys'] ?? []);
-            if ($features === []) {
+            // An addon that grants capacity (extra registers) is useful without a feature.
+            if ($features === [] && (array) ($addon['grants_capacity'] ?? []) === []) {
                 $this->addWarning($scope, "{$where}.feature_keys is empty — this addon unlocks no features.");
             }
             foreach ($features as $key) {
@@ -1289,6 +1297,91 @@ class CheckConfigCommand extends Command
             }
 
             $this->warnAboutLopsidedAddonSeatPricing($scope, $where, $addon, $intervals);
+        }
+    }
+
+    /**
+     * Quantifiable addons (`quantity`) and the capacities plans include and addons grant
+     * (`included_capacities`, `grants_capacity`).
+     *
+     * @param  array<string, mixed>  $plans
+     * @param  array<string, mixed>  $addons
+     * @param  array<string, mixed>  $capacities
+     */
+    private function validateCapacities(string $scope, array $plans, array $addons, array $capacities): void
+    {
+        $declared = array_map('strval', array_keys($capacities));
+        $used = [];
+
+        $checkMap = function (string $where, mixed $map) use ($scope, $declared, &$used): void {
+            if (! is_array($map)) {
+                $this->addError($scope, "{$where} must be an array of capacity => non-negative integer.");
+
+                return;
+            }
+
+            foreach ($map as $key => $amount) {
+                if (! is_string($key) || $key === '') {
+                    $this->addError($scope, "{$where} has a key that is not a capacity name.");
+
+                    continue;
+                }
+                if (! is_int($amount) || $amount < 0) {
+                    $this->addError($scope, "{$where}.{$key} must be a non-negative integer.");
+                }
+                if ($declared !== [] && ! in_array($key, $declared, true)) {
+                    $this->addWarning($scope, "{$where}.{$key} is not declared under `capacities` — it has no display name.");
+                }
+                $used[$key] = true;
+            }
+        };
+
+        foreach ($plans as $code => $plan) {
+            if (is_array($plan) && array_key_exists('included_capacities', $plan)) {
+                $checkMap("plans.{$code}.included_capacities", $plan['included_capacities']);
+            }
+        }
+
+        foreach ($addons as $code => $addon) {
+            if (! is_array($addon)) {
+                continue;
+            }
+
+            $where = "addons.{$code}";
+
+            if (array_key_exists('grants_capacity', $addon)) {
+                $checkMap("{$where}.grants_capacity", $addon['grants_capacity']);
+            }
+
+            if (! array_key_exists('quantity', $addon) || $addon['quantity'] === null || $addon['quantity'] === false) {
+                continue;
+            }
+
+            if ($addon['quantity'] === true) {
+                continue;
+            }
+
+            if (! is_array($addon['quantity'])) {
+                $this->addError($scope, "{$where}.quantity must be true or ['min' => int, 'max' => int|null].");
+
+                continue;
+            }
+
+            $min = $addon['quantity']['min'] ?? 1;
+            $max = $addon['quantity']['max'] ?? null;
+
+            if (! is_int($min) || $min < 1) {
+                $this->addError($scope, "{$where}.quantity.min must be an integer of at least 1.");
+            }
+            if ($max !== null && (! is_int($max) || $max < 1)) {
+                $this->addError($scope, "{$where}.quantity.max must be null (no limit) or an integer of at least 1.");
+            } elseif (is_int($max) && is_int($min) && $max < $min) {
+                $this->addError($scope, "{$where}.quantity.max ({$max}) is below quantity.min ({$min}).");
+            }
+        }
+
+        foreach (array_diff($declared, array_keys($used)) as $unused) {
+            $this->addWarning($scope, "capacities.{$unused} is declared but no plan includes it and no addon grants it.");
         }
     }
 

@@ -30,6 +30,12 @@ new class extends Component {
     public array $couponErrors = [];
     /** @var array<string, int> coupon total discount net (cents) per addon */
     public array $couponDiscounts = [];
+    /** @var array<string, int> the quantity chosen in the dialog, per quantifiable addon */
+    public array $quantities = [];
+
+    /** The held quantity each stepper was seeded from — a seed is dropped once it moves. */
+    public array $quantitySeeds = [];
+    public ?int $pendingQuantity = null;
 
     private function resolveBillable(): ?Billable
     {
@@ -84,7 +90,9 @@ new class extends Component {
         }
 
         $catalog = app(SubscriptionCatalogInterface::class);
-        $next = array_values(array_unique(array_merge($billable->getActiveBillingAddonCodes(), [$addonCode])));
+        // At the quantity chosen: one unit of three registers checked a 95.00 order as
+        // 65.00 and refused a coupon with an 80.00 minimum.
+        $next = $this->addonsAfterEnabling($billable, $addonCode);
         $planCode = $billable->getBillingSubscriptionPlanCode() ?? '';
         $interval = $billable->getBillingSubscriptionInterval() ?? 'monthly';
         $totalSeats = $planCode ? $catalog->includedSeats($planCode) + max(0, $billable->getExtraBillingSeats()) : 0;
@@ -187,7 +195,7 @@ new class extends Component {
             return;
         }
 
-        $next = array_values(array_unique(array_merge($billable->getActiveBillingAddonCodes(), [$addonCode])));
+        $next = $this->addonsAfterEnabling($billable, $addonCode);
 
         $preview = $service->previewUpdate($billable, new \GraystackIT\MollieBilling\Services\Billing\SubscriptionUpdateRequest(
             addons: $next,
@@ -221,6 +229,151 @@ new class extends Component {
             'type_not_allowed_in_context' => __('billing::checkout.coupon_type_not_allowed_in_context'),
             default => __('billing::checkout.coupon_failed'),
         };
+    }
+
+    /**
+     * The active set once `$addonCode` is enabled, code => quantity: every active addon at
+     * the quantity held, this one at the quantity chosen in its dialog. What the order
+     * is priced at — the coupon checks, the preview and the booking read the same set.
+     *
+     * @return array<string, int>
+     */
+    private function addonsAfterEnabling(Billable $billable, string $addonCode): array
+    {
+        $addons = \GraystackIT\MollieBilling\Support\AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes());
+        $addons[$addonCode] = \GraystackIT\MollieBilling\Support\AddonQuantities::isQuantifiable(app(SubscriptionCatalogInterface::class), $addonCode)
+            ? $this->chosenQuantity($billable, $addonCode)
+            : 1;
+
+        return $addons;
+    }
+
+    /** The quantity the billable holds of an addon now; 0 when it is not active. */
+    private function heldQuantity(?Billable $billable, string $addonCode): int
+    {
+        return $billable?->getBillingAddonQuantity($addonCode) ?? 0;
+    }
+
+    /**
+     * The quantity the dialog shows: the one chosen, else the one held, else the minimum.
+     *
+     * Only what the customer enters is clamped to the catalog's range. A quantity held
+     * outside it (the range was narrowed since) is shown as it is: clamped, the dialog
+     * opened on a change nobody chose, quoted it, and "Apply" carried it out.
+     */
+    private function chosenQuantity(?Billable $billable, string $addonCode): int
+    {
+        // As stored: what the customer enters is clamped where it is entered (the stepper,
+        // `updatedQuantities()`); the seed is the quantity held, and clamping it here
+        // turned a held 8 into 5 on the next render of any other action — "Apply" then
+        // booked a reduction nobody chose.
+        if (isset($this->quantities[$addonCode])) {
+            return (int) $this->quantities[$addonCode];
+        }
+
+        $held = $this->heldQuantity($billable, $addonCode);
+
+        return $held > 0 ? $held : \GraystackIT\MollieBilling\Support\AddonQuantities::min(app(SubscriptionCatalogInterface::class), $addonCode);
+    }
+
+    private function clampQuantity(string $addonCode, int $quantity): int
+    {
+        $catalog = app(SubscriptionCatalogInterface::class);
+        $min = \GraystackIT\MollieBilling\Support\AddonQuantities::min($catalog, $addonCode);
+        $max = \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalog, $addonCode);
+
+        return max($min, $max === null ? $quantity : min($max, $quantity));
+    }
+
+    public function incrementQuantity(string $addonCode): void
+    {
+        $this->quantities[$addonCode] = $this->clampQuantity($addonCode, $this->chosenQuantity($this->readableBillable(), $addonCode) + 1);
+    }
+
+    public function decrementQuantity(string $addonCode): void
+    {
+        $this->quantities[$addonCode] = $this->clampQuantity($addonCode, $this->chosenQuantity($this->readableBillable(), $addonCode) - 1);
+    }
+
+    public function updatedQuantities(mixed $value, string $addonCode): void
+    {
+        $this->quantities[$addonCode] = $this->clampQuantity($addonCode, (int) $value);
+    }
+
+    /** Close the dialog without a change: the stepper starts from the booked quantity again. */
+    public function resetQuantity(string $addonCode): void
+    {
+        unset($this->quantities[$addonCode]);
+    }
+
+    /**
+     * Book an active quantifiable addon at the quantity chosen in the dialog — more is
+     * charged pro-rata now, fewer credited; the recurring amount follows either way.
+     */
+    public function applyQuantity(string $addonCode): void
+    {
+        $this->clearPendingOtherOrder();
+        $billable = $this->resolveBillable();
+        if (! $billable) return;
+
+        abort_unless(MollieBilling::authorizes(request(), $billable), 403);
+
+        $catalog = app(SubscriptionCatalogInterface::class);
+
+        if (! \GraystackIT\MollieBilling\Support\AddonQuantities::isQuantifiable($catalog, $addonCode)
+            || ! in_array($addonCode, $billable->getActiveBillingAddonCodes(), true)
+        ) {
+            $this->toast(__('billing::portal.flash.error'), 'danger');
+
+            return;
+        }
+
+        // The quantity moved since the stepper was opened (another tab, a declined charge):
+        // the choice was made against a state that is gone — 3 chosen over 2 held would now
+        // take 5 down to 3. Reset and let the customer choose again.
+        $held = $this->heldQuantity($billable, $addonCode);
+        if (array_key_exists($addonCode, $this->quantitySeeds) && $this->quantitySeeds[$addonCode] !== $held) {
+            unset($this->quantities[$addonCode]);
+            $this->quantitySeeds[$addonCode] = $held;
+            $this->toast(__('billing::portal.addons_quantity.changed_elsewhere'), 'warning');
+
+            return;
+        }
+
+        $quantity = $this->chosenQuantity($billable, $addonCode);
+
+        if ($quantity === $held) {
+            $this->toast(__('billing::portal.addons_quantity.unchanged'), 'warning');
+
+            return;
+        }
+
+        // On a gift, more units are bought like any other extra: a first payment at Mollie.
+        $purchase = app(\GraystackIT\MollieBilling\Services\Billing\StartGrantExtrasPurchase::class);
+        $addonsAfter = \GraystackIT\MollieBilling\Support\AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes());
+        $addonsAfter[$addonCode] = $quantity;
+
+        if ($purchase->eligible($billable) && $purchase->needsPayment($billable, $addonsAfter, $billable->getBillingSeatCount())) {
+            unset($this->quantities[$addonCode]);
+            $this->startGiftPurchase($billable, $addonsAfter);
+
+            return;
+        }
+
+        try {
+            // Through the service, not the HasBilling shortcut: the page serves any Billable.
+            app(\GraystackIT\MollieBilling\Services\Billing\SetAddonQuantity::class)->handle($billable, $addonCode, $quantity);
+            $this->pendingAddon = $addonCode;
+            $this->pendingAction = 'quantity';
+            $this->pendingQuantity = $quantity;
+            $this->polling = true;
+            unset($this->quantities[$addonCode]);
+        } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException|\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException|\GraystackIT\MollieBilling\Exceptions\AddonQuantityOutOfRangeException $e) {
+            $this->toast(\GraystackIT\MollieBilling\Support\ExceptionMessage::for($e), 'danger');
+        } catch (\Throwable $e) {
+            report($e);
+            $this->toast(__('billing::portal.flash.error'), 'danger');
+        }
     }
 
     public function enableAddon(string $addonCode): void
@@ -262,56 +415,33 @@ new class extends Component {
         // returns as a real subscription whose plan line is waived for as long as the
         // gift runs. Free addons, and everybody else, take the ordinary path below.
         $purchase = app(\GraystackIT\MollieBilling\Services\Billing\StartGrantExtrasPurchase::class);
-        $addonsAfter = array_values(array_unique([...$billable->getActiveBillingAddonCodes(), $addonCode]));
+        // code => quantity: a quantifiable addon is bought at the quantity chosen.
+        $addonsAfter = $this->addonsAfterEnabling($billable, $addonCode);
 
         if ($purchase->eligible($billable) && $purchase->needsPayment($billable, $addonsAfter, $billable->getBillingSeatCount())) {
-            try {
-                $url = $purchase->handle($billable, $addonsAfter, $billable->getBillingSeatCount());
-            } catch (\GraystackIT\MollieBilling\Exceptions\PendingPaymentForAnotherOrderException $e) {
-                // An earlier purchase of other extras is still open and Mollie would not
-                // withdraw it: until when, and its link — the checkout's notice.
-                $this->showPendingOtherOrder($e);
-
-                return;
-            } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException|\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException $e) {
-                // Not an error to report: the customer is told what to do first.
-                $this->toast(\GraystackIT\MollieBilling\Support\ExceptionMessage::for($e), 'danger');
-
-                return;
-            } catch (\GraystackIT\MollieBilling\Exceptions\BillingCountryRequiredException) {
-                // A gifted tenant without billing details: say what is missing and where
-                // to add it, instead of "something went wrong".
-                $this->toast(__('billing::portal.flash.billing_details_required', [
-                    'page' => __('billing::portal.nav.billing_data'),
-                ]), 'warning');
-
-                return;
-            } catch (\Throwable $e) {
-                report($e);
-                $this->toast(__('billing::portal.flash.error'), 'danger');
-
-                return;
-            }
-
-            if ($url === null) {
-                $this->toast(__('billing::portal.flash.error'), 'danger');
-
-                return;
-            }
-
-            $this->redirect($url, navigate: false);
+            $this->startGiftPurchase($billable, $addonsAfter);
 
             return;
         }
 
         $codes = $this->appliedCouponCodes[$addonCode] ?? [];
 
+        // A quantifiable addon is enabled at the quantity chosen in the dialog.
+        $quantity = \GraystackIT\MollieBilling\Support\AddonQuantities::isQuantifiable($catalog, $addonCode)
+            ? $this->chosenQuantity($billable, $addonCode)
+            : null;
+
         try {
-            $billable->enableBillingAddon(
-                $addonCode,
-                null,
-                $codes !== [] ? $codes : null,
-            );
+            // More than one unit goes through the service: `Billable::enableBillingAddon()`
+            // has no quantity, and an implementation without HasBilling booked one unit of
+            // the three chosen. One unit stays on the contract method an app may override.
+            if ($quantity !== null && $quantity > 1) {
+                app(\GraystackIT\MollieBilling\Services\Billing\EnableAddon::class)
+                    ->handle($billable, $addonCode, null, $codes !== [] ? $codes : null, $quantity);
+            } else {
+                $billable->enableBillingAddon($addonCode, null, $codes !== [] ? $codes : null);
+            }
+            unset($this->quantities[$addonCode]);
             $this->pendingAddon = $addonCode;
             $this->pendingAction = 'enabled';
             $this->polling = true;
@@ -329,6 +459,51 @@ new class extends Component {
             report($e);
             $this->toast(__('billing::portal.flash.error'), 'danger');
         }
+    }
+
+    /**
+     * A tenant who was given their plan pays for extras: the gift stays, the extras go
+     * to Mollie as a first payment. Shared by enabling an addon and raising a quantity.
+     *
+     * @param  array<string, int>  $addonsAfter  the complete addon set, code => quantity
+     */
+    private function startGiftPurchase(\GraystackIT\MollieBilling\Contracts\Billable $billable, array $addonsAfter): void
+    {
+        try {
+            $url = app(\GraystackIT\MollieBilling\Services\Billing\StartGrantExtrasPurchase::class)->handle($billable, $addonsAfter, $billable->getBillingSeatCount());
+        } catch (\GraystackIT\MollieBilling\Exceptions\PendingPaymentForAnotherOrderException $e) {
+            // An earlier purchase of other extras is still open and Mollie would not
+            // withdraw it: until when, and its link — the checkout's notice.
+            $this->showPendingOtherOrder($e);
+
+            return;
+        } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException|\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException|\GraystackIT\MollieBilling\Exceptions\AddonQuantityOutOfRangeException $e) {
+            // Not an error to report: the customer is told what to do first.
+            $this->toast(\GraystackIT\MollieBilling\Support\ExceptionMessage::for($e), 'danger');
+
+            return;
+        } catch (\GraystackIT\MollieBilling\Exceptions\BillingCountryRequiredException) {
+            // A gifted tenant without billing details: say what is missing and where
+            // to add it, instead of "something went wrong".
+            $this->toast(__('billing::portal.flash.billing_details_required', [
+                'page' => __('billing::portal.nav.billing_data'),
+            ]), 'warning');
+
+            return;
+        } catch (\Throwable $e) {
+            report($e);
+            $this->toast(__('billing::portal.flash.error'), 'danger');
+
+            return;
+        }
+
+        if ($url === null) {
+            $this->toast(__('billing::portal.flash.error'), 'danger');
+
+            return;
+        }
+
+        $this->redirect($url, navigate: false);
     }
 
     public function disableAddon(string $addonCode): void
@@ -382,14 +557,17 @@ new class extends Component {
         if ($failedRecently) {
             $this->toast(__('billing::portal.flash.plan_change_failed'), 'danger');
         } else {
-            $message = $name
-                ? __("billing::portal.addons_flash.{$this->pendingAction}", ['addon' => $name])
-                : __('billing::portal.flash.plan_changed');
+            $message = match (true) {
+                $name !== null && $this->pendingAction === 'quantity' => __('billing::portal.addons_quantity.flash', ['addon' => $name, 'quantity' => (int) $this->pendingQuantity]),
+                $name !== null => __("billing::portal.addons_flash.{$this->pendingAction}", ['addon' => $name]),
+                default => __('billing::portal.flash.plan_changed'),
+            };
             $this->toast($message, 'success');
         }
 
         $this->pendingAddon = null;
         $this->pendingAction = null;
+        $this->pendingQuantity = null;
     }
 
     /**
@@ -397,10 +575,31 @@ new class extends Component {
      * now, from the same preview the change is priced with. 0 when nothing moves, when
      * there is no billable, or when the change would be refused.
      */
-    private function dueNowFor(?\GraystackIT\MollieBilling\Contracts\Billable $billable, string $addonCode, bool $isActive): int
+    private function dueNowFor(?\GraystackIT\MollieBilling\Contracts\Billable $billable, string $addonCode, bool $isActive, ?int $targetQuantity = null): int
     {
         if ($billable === null) {
             return 0;
+        }
+
+        // A quantity: the addon at that quantity, every other one as it is.
+        if ($targetQuantity !== null) {
+            $next = \GraystackIT\MollieBilling\Support\AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes());
+            $next[$addonCode] = $targetQuantity;
+
+            if ($isActive && $targetQuantity === $this->heldQuantity($billable, $addonCode)) {
+                return 0;
+            }
+
+            try {
+                $preview = app(PreviewService::class)->previewUpdate($billable, [
+                    'addons' => $next,
+                    'coupon_codes' => $isActive ? [] : ($this->appliedCouponCodes[$addonCode] ?? []),
+                ]);
+
+                return ($preview['errors'] ?? []) === [] ? (int) ($preview['prorataTotalGross'] ?? 0) : 0;
+            } catch (\Throwable) {
+                return 0;
+            }
         }
 
         $active = $billable->getActiveBillingAddonCodes();
@@ -471,9 +670,46 @@ new class extends Component {
                 }
             }
 
+            $isActive = in_array($code, $activeAddons, true);
+            $quantifiable = \GraystackIT\MollieBilling\Support\AddonQuantities::isQuantifiable($catalog, $code);
+            $heldQuantity = $this->heldQuantity($billable, $code);
+
+            // The held quantity moved under an open stepper (a declined charge put 5 back
+            // to 2, another tab changed it): its seed describes a state that is gone, and
+            // kept it quoted a "change" back to the old quantity.
+            if ($quantifiable && ($this->quantitySeeds[$code] ?? null) !== $heldQuantity) {
+                unset($this->quantities[$code]);
+                $this->quantitySeeds[$code] = $heldQuantity;
+            }
+
+            $chosenQuantity = $quantifiable ? $this->chosenQuantity($billable, $code) : 1;
+
+            $grants = [];
+            foreach (\GraystackIT\MollieBilling\Support\AddonQuantities::grantedCapacities($catalog, $code) as $capacity => $amount) {
+                $grants[] = __('billing::portal.addons_quantity.grants', [
+                    'amount' => $amount,
+                    'capacity' => \GraystackIT\MollieBilling\Support\AddonQuantities::capacityName($catalog, $capacity),
+                ]);
+            }
+
+            if ($quantifiable) {
+                // Seeds the stepper's input; `resetQuantity()` drops it again.
+                $this->quantities[$code] ??= $chosenQuantity;
+            }
+
             $addons[] = [
                 'code' => $code,
                 'name' => $catalog->addonName($code) ?? $code,
+                'quantifiable' => $quantifiable,
+                'heldQuantity' => $heldQuantity,
+                'chosenQuantity' => $chosenQuantity,
+                'minQuantity' => \GraystackIT\MollieBilling\Support\AddonQuantities::min($catalog, $code),
+                'maxQuantity' => \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalog, $code),
+                'grants' => $grants,
+                // What the chosen quantity moves now: charged up, credited down.
+                'quantityDueNowGross' => $quantifiable && $isActive
+                    ? $this->dueNowFor($billable, $code, true, $chosenQuantity)
+                    : 0,
                 'price' => $displayPrice,
                 'netPrice' => $netPrice,
                 'seatPriceNet' => $seatPriceNet,
@@ -484,7 +720,9 @@ new class extends Component {
                 // What switching this addon on (positive) or off (negative) moves NOW, gross
                 // — the pro-rata charge or credit, as the change will book it. The card
                 // shows the recurring price; the confirm dialog shows this.
-                'dueNowGross' => $this->dueNowFor($billable, $code, in_array($code, $activeAddons, true)),
+                'dueNowGross' => $quantifiable && ! $isActive
+                    ? $this->dueNowFor($billable, $code, false, $chosenQuantity)
+                    : $this->dueNowFor($billable, $code, $isActive),
                 // Only what a customer should read; a hidden feature code still unlocks.
                 'features' => $catalog->visibleAddonFeatures($code),
                 'isActive' => in_array($code, $activeAddons, true),
@@ -492,9 +730,23 @@ new class extends Component {
             ];
         }
 
+        $capacities = [];
+        if ($billable !== null && $planCode) {
+            foreach (\GraystackIT\MollieBilling\Support\AddonQuantities::all($catalog, $billable, $planCode, $activeAddons) as $key => $row) {
+                $capacities[] = [
+                    'key' => $key,
+                    'name' => \GraystackIT\MollieBilling\Support\AddonQuantities::capacityName($catalog, $key),
+                    'included' => $row['included'],
+                    'fromAddons' => array_sum($row['addons']),
+                    'total' => $row['total'],
+                ];
+            }
+        }
+
         return [
             'billable' => $billable,
             'addons' => $addons,
+            'capacities' => $capacities,
             'interval' => $interval,
             'currencySymbol' => $currencySymbol,
             'catalog' => $catalog,
@@ -595,6 +847,26 @@ new class extends Component {
                 </flux:button>
             </flux:callout>
         @endif
+        @if ($capacities !== [])
+            <flux:card class="space-y-4" dusk="capacities">
+                <div>
+                    <flux:heading size="lg">{{ __('billing::portal.capacities.title') }}</flux:heading>
+                    <flux:text class="text-sm">{{ __('billing::portal.capacities.subtitle') }}</flux:text>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    @foreach ($capacities as $capacity)
+                        <div class="rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700" dusk="capacity-{{ $capacity['key'] }}">
+                            <flux:text class="text-sm font-medium text-zinc-600 dark:text-zinc-300">{{ $capacity['name'] }}</flux:text>
+                            <div class="text-3xl font-bold tabular-nums tracking-tight">{{ $capacity['total'] }}</div>
+                            <flux:text class="text-xs tabular-nums text-zinc-500">
+                                {{ __('billing::portal.capacities.included', ['count' => $capacity['included']]) }}@if ($capacity['fromAddons'] > 0) · {{ __('billing::portal.capacities.from_addons', ['count' => $capacity['fromAddons']]) }}@endif
+                            </flux:text>
+                        </div>
+                    @endforeach
+                </div>
+            </flux:card>
+        @endif
+
         <div class="space-y-4">
             @foreach ($addons as $addon)
                 <flux:card class="relative p-0! hover:shadow-md transition">
@@ -605,9 +877,18 @@ new class extends Component {
                                 <flux:icon.puzzle-piece class="size-5 text-zinc-400" />
                             </div>
                             <div class="space-y-1">
-                                <div class="flex items-center gap-3">
+                                <div class="flex flex-wrap items-center gap-2">
                                     <flux:heading size="lg">{{ $addon['name'] }}</flux:heading>
+                                    @if ($addon['isActive'])
+                                        <flux:badge size="sm" color="lime" dusk="addon-active-{{ $addon['code'] }}">{{ __('billing::portal.active') }}</flux:badge>
+                                    @endif
+                                    @if ($addon['quantifiable'] && $addon['isActive'])
+                                        <flux:badge size="sm" color="sky" dusk="addon-quantity-{{ $addon['code'] }}">{{ trans_choice('billing::portal.addons_quantity.booked', $addon['heldQuantity'], ['count' => $addon['heldQuantity']]) }}</flux:badge>
+                                    @endif
                                 </div>
+                                @if ($addon['grants'] !== [])
+                                    <flux:text class="text-sm text-zinc-500">{{ implode(' · ', $addon['grants']) }}</flux:text>
+                                @endif
                                 @if (count($addon['features']) > 0)
                                     <div class="flex flex-wrap gap-1.5">
                                         @foreach ($addon['features'] as $feature)
@@ -622,15 +903,16 @@ new class extends Component {
                         </div>
 
                         {{-- Right: price + action --}}
-                        <div class="flex items-center gap-6 sm:shrink-0">
-                            @if ($addon['isActive'])
-                                <flux:badge size="sm" color="lime" dusk="addon-active-{{ $addon['code'] }}">{{ __('billing::portal.active') }}</flux:badge>
-                            @endif
-                            <div class="text-right">
-                                <div class="flex items-baseline gap-1">
+                        {{-- Fixed widths: every card's price and action line up in one column. --}}
+                        <div class="flex items-start gap-6 sm:shrink-0">
+                            <div class="w-52 text-right">
+                                <div class="flex items-baseline justify-end gap-1">
                                     <span class="text-2xl font-bold tabular-nums tracking-tight"><x-mollie-billing::price-details :net="$addon['netPrice']" :show-both="$showNetAndGross">{{ BillingMoney::format($addon['price']) }}</x-mollie-billing::price-details></span>
-                                    <span class="text-sm text-zinc-400">{{ $interval === 'monthly' ? __('billing::portal.per_month') : __('billing::portal.per_year') }}</span>
+                                    <span class="text-sm text-zinc-400">@if ($addon['quantifiable']){{ __('billing::portal.addons_quantity.per_unit') }} @endif{{ $interval === 'monthly' ? __('billing::portal.per_month') : __('billing::portal.per_year') }}</span>
                                 </div>
+                                @if ($addon['quantifiable'] && $addon['isActive'] && $addon['heldQuantity'] > 1)
+                                    <flux:text class="text-xs tabular-nums text-zinc-500">{{ $addon['heldQuantity'] }} × {{ BillingMoney::format($addon['price']) }} = {{ BillingMoney::format($addon['price'] * $addon['heldQuantity']) }}</flux:text>
+                                @endif
                                 @if ($addon['seatPrice'] !== null)
                                     <flux:text class="text-xs tabular-nums text-zinc-500"><x-mollie-billing::price-details :net="$addon['seatPriceNet']" :show-both="$showNetAndGross" :net-label="__('billing::portal.addon_price_per_seat', ['price' => BillingMoney::format($addon['seatPriceNet'])])">{{ __('billing::portal.addon_price_per_seat', ['price' => BillingMoney::format($addon['seatPrice'])]) }}</x-mollie-billing::price-details>@if ($addon['includedSeats'] > 0) · {{ trans_choice('billing::portal.addon_included_seats', $addon['includedSeats'], ['count' => $addon['includedSeats']]) }}@endif</flux:text>
                                 @endif
@@ -647,7 +929,14 @@ new class extends Component {
                                     && ! $addon['isFree']
                                     && ! app(\GraystackIT\MollieBilling\Services\Billing\StartGrantExtrasPurchase::class)->eligible($billable);
                             @endphp
-                            <div class="w-32 flex justify-end">
+                            <div class="w-40 flex flex-col items-stretch gap-2">
+                                @if (! $hasPendingPlanChange && $addon['isActive'] && $addon['quantifiable'] && (! $billable->isLocalBillingSubscription() || app(\GraystackIT\MollieBilling\Services\Billing\StartGrantExtrasPurchase::class)->eligible($billable)))
+                                    <flux:modal.trigger name="quantity-addon-{{ $addon['code'] }}">
+                                        <flux:button class="w-full" size="sm" variant="primary" icon="adjustments-horizontal" dusk="change-quantity-{{ $addon['code'] }}">
+                                            {{ __('billing::portal.addons_quantity.change') }}
+                                        </flux:button>
+                                    </flux:modal.trigger>
+                                @endif
                                 @if ($hasPendingPlanChange)
                                     <flux:button class="w-full" size="sm" variant="ghost" disabled>
                                         {{ $addon['isActive'] ? __('billing::portal.addons_disable') : __('billing::portal.addons_enable') }}
@@ -686,7 +975,28 @@ new class extends Component {
                         <div class="space-y-6">
                             <div class="space-y-2">
                                 <flux:heading size="lg">{{ __('billing::portal.addons_enable_confirm.title') }}</flux:heading>
-                                <flux:text>{{ __('billing::portal.addons_enable_confirm.body', ['addon' => $addon['name'], 'price' => BillingMoney::format($addon['price']), 'interval' => $interval === 'monthly' ? __('billing::portal.per_month') : __('billing::portal.per_year')]) }}</flux:text>
+                                <flux:text>{{ __('billing::portal.addons_enable_confirm.body', ['addon' => $addon['name'], 'price' => BillingMoney::format($addon['price'] * ($addon['quantifiable'] ? $addon['chosenQuantity'] : 1)), 'interval' => $interval === 'monthly' ? __('billing::portal.per_month') : __('billing::portal.per_year')]) }}</flux:text>
+                                @if ($addon['quantifiable'])
+                                    <div class="space-y-1">
+                                    <flux:label>{{ __('billing::portal.addons_quantity.quantity') }}</flux:label>
+                                    <div class="flex items-center gap-2" dusk="quantity-stepper-{{ $addon['code'] }}">
+                                        <flux:button size="sm" icon="minus" wire:click="decrementQuantity({{ \Illuminate\Support\Js::from($addon['code']) }})" :disabled="$addon['chosenQuantity'] <= $addon['minQuantity']" :aria-label="__('billing::portal.addons_quantity.decrease')" dusk="quantity-decrease-{{ $addon['code'] }}" />
+                                        <div class="w-20">
+                                            <flux:input type="number" size="sm" class:input="text-center tabular-nums" wire:model.live.debounce.400ms="quantities.{{ $addon['code'] }}" :min="$addon['minQuantity']" :max="$addon['maxQuantity']" dusk="quantity-input-{{ $addon['code'] }}" />
+                                        </div>
+                                        <flux:button size="sm" icon="plus" wire:click="incrementQuantity({{ \Illuminate\Support\Js::from($addon['code']) }})" :disabled="$addon['maxQuantity'] !== null && $addon['chosenQuantity'] >= $addon['maxQuantity']" :aria-label="__('billing::portal.addons_quantity.increase')" dusk="quantity-increase-{{ $addon['code'] }}" />
+                                    </div>
+                                    <flux:text class="text-xs text-zinc-500">
+                                        {{ $addon['maxQuantity'] === null
+                                            ? __('billing::portal.addons_quantity.range', ['min' => $addon['minQuantity']])
+                                            : __('billing::portal.addons_quantity.range_max', ['min' => $addon['minQuantity'], 'max' => $addon['maxQuantity']]) }}
+                                    </flux:text>
+                                    <div class="flex items-baseline justify-between pt-2 text-sm">
+                                        <span class="text-zinc-600 dark:text-zinc-300">{{ __('billing::portal.addons_quantity.total') }}</span>
+                                        <span class="tabular-nums font-medium text-zinc-800 dark:text-zinc-100" dusk="quantity-total-{{ $addon['code'] }}">{{ $addon['chosenQuantity'] }} × {{ BillingMoney::format($addon['price']) }} = {{ BillingMoney::format($addon['price'] * $addon['chosenQuantity']) }} {{ $interval === 'monthly' ? __('billing::portal.per_month') : __('billing::portal.per_year') }}</span>
+                                    </div>
+                                </div>
+                                @endif
                                 @if ($addon['dueNowGross'] > 0)
                                     <div class="flex items-baseline justify-between text-sm">
                                         <span class="text-zinc-600 dark:text-zinc-300">{{ __('billing::portal.preview_due_now') }}</span>
@@ -771,6 +1081,59 @@ new class extends Component {
                                 </flux:modal.close>
                                 <flux:button variant="danger" wire:click="disableAddon('{{ $addon['code'] }}')" x-on:click="$flux.modal('disable-addon-{{ $addon['code'] }}').close()">
                                     {{ __('billing::portal.addons_disable_confirm.confirm') }}
+                                </flux:button>
+                            </div>
+                        </div>
+                    </flux:modal>
+                @endif
+
+                {{-- Quantity modal: more is charged pro-rata now, fewer is credited --}}
+                @if ($addon['isActive'] && $addon['quantifiable'])
+                    <flux:modal name="quantity-addon-{{ $addon['code'] }}" class="max-w-md" wire:close="resetQuantity({{ \Illuminate\Support\Js::from($addon['code']) }})">
+                        <div class="space-y-6">
+                            <div class="space-y-2">
+                                <flux:heading size="lg">{{ __('billing::portal.addons_quantity.confirm_title', ['addon' => $addon['name']]) }}</flux:heading>
+                                <flux:text>{{ trans_choice('billing::portal.addons_quantity.confirm_body', $addon['heldQuantity'], ['current' => $addon['heldQuantity']]) }}</flux:text>
+                            </div>
+
+                                <div class="space-y-1">
+                                    <flux:label>{{ __('billing::portal.addons_quantity.quantity') }}</flux:label>
+                                    <div class="flex items-center gap-2" dusk="quantity-stepper-{{ $addon['code'] }}">
+                                        <flux:button size="sm" icon="minus" wire:click="decrementQuantity({{ \Illuminate\Support\Js::from($addon['code']) }})" :disabled="$addon['chosenQuantity'] <= $addon['minQuantity']" :aria-label="__('billing::portal.addons_quantity.decrease')" dusk="quantity-decrease-{{ $addon['code'] }}" />
+                                        <div class="w-20">
+                                            <flux:input type="number" size="sm" class:input="text-center tabular-nums" wire:model.live.debounce.400ms="quantities.{{ $addon['code'] }}" :min="$addon['minQuantity']" :max="$addon['maxQuantity']" dusk="quantity-input-{{ $addon['code'] }}" />
+                                        </div>
+                                        <flux:button size="sm" icon="plus" wire:click="incrementQuantity({{ \Illuminate\Support\Js::from($addon['code']) }})" :disabled="$addon['maxQuantity'] !== null && $addon['chosenQuantity'] >= $addon['maxQuantity']" :aria-label="__('billing::portal.addons_quantity.increase')" dusk="quantity-increase-{{ $addon['code'] }}" />
+                                    </div>
+                                    <flux:text class="text-xs text-zinc-500">
+                                        {{ $addon['maxQuantity'] === null
+                                            ? __('billing::portal.addons_quantity.range', ['min' => $addon['minQuantity']])
+                                            : __('billing::portal.addons_quantity.range_max', ['min' => $addon['minQuantity'], 'max' => $addon['maxQuantity']]) }}
+                                    </flux:text>
+                                    <div class="flex items-baseline justify-between pt-2 text-sm">
+                                        <span class="text-zinc-600 dark:text-zinc-300">{{ __('billing::portal.addons_quantity.total') }}</span>
+                                        <span class="tabular-nums font-medium text-zinc-800 dark:text-zinc-100" dusk="quantity-total-{{ $addon['code'] }}">{{ $addon['chosenQuantity'] }} × {{ BillingMoney::format($addon['price']) }} = {{ BillingMoney::format($addon['price'] * $addon['chosenQuantity']) }} {{ $interval === 'monthly' ? __('billing::portal.per_month') : __('billing::portal.per_year') }}</span>
+                                    </div>
+                                </div>
+
+                            @if ($addon['quantityDueNowGross'] > 0)
+                                <div class="flex items-baseline justify-between text-sm">
+                                    <span class="text-zinc-600 dark:text-zinc-300">{{ __('billing::portal.preview_due_now') }}</span>
+                                    <span dusk="quantity-due-now-{{ $addon['code'] }}" class="tabular-nums font-medium text-zinc-800 dark:text-zinc-100">{{ BillingMoney::format($addon['quantityDueNowGross']) }}</span>
+                                </div>
+                            @elseif ($addon['quantityDueNowGross'] < 0)
+                                <div class="flex items-baseline justify-between text-sm">
+                                    <span class="text-zinc-600 dark:text-zinc-300">{{ __('billing::portal.preview_credit_now') }}</span>
+                                    <span dusk="quantity-credit-{{ $addon['code'] }}" class="tabular-nums font-medium text-emerald-600 dark:text-emerald-400">{{ BillingMoney::format(abs($addon['quantityDueNowGross'])) }}</span>
+                                </div>
+                            @endif
+
+                            <div class="flex justify-end gap-2">
+                                <flux:modal.close>
+                                    <flux:button variant="ghost">{{ __('billing::portal.addons_enable_confirm.cancel') }}</flux:button>
+                                </flux:modal.close>
+                                <flux:button variant="primary" wire:click="applyQuantity({{ \Illuminate\Support\Js::from($addon['code']) }})" x-on:click="$flux.modal('quantity-addon-{{ $addon['code'] }}').close()" :disabled="$addon['chosenQuantity'] === $addon['heldQuantity']" dusk="apply-quantity-{{ $addon['code'] }}">
+                                    {{ __('billing::portal.addons_quantity.apply') }}
                                 </flux:button>
                             </div>
                         </div>

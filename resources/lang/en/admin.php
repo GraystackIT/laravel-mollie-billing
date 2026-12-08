@@ -124,6 +124,12 @@ return [
             'source' => 'Source',
             'seats' => 'Seats',
             'addons' => 'Addons',
+            'capacities' => 'Capacities',
+            'addon_quantities_title' => 'Add-on quantities',
+            'addon_quantities_description' => 'Book a quantifiable add-on at another quantity. The difference is prorated and the recurring amount at Mollie follows, exactly as when the customer changes it; 0 removes the add-on.',
+            'addon_quantity_held' => 'Booked: :held · allowed: :range',
+            'addon_quantity_apply' => 'Apply',
+            'addon_quantity_confirm' => 'Change the quantity? The difference is charged or credited at once.',
             'trial_ends' => 'Trial ends',
             'subscription_ends' => 'Subscription ends',
 
@@ -202,6 +208,8 @@ return [
             ],
 
             'flash' => [
+                'addon_quantity_set' => ':addon is now booked :quantity times.',
+                'addon_quantity_invalid' => 'Enter a whole number of 0 or more.',
                 'pick_trial_date' => 'Please pick a trial end date.',
                 'trial_date_invalid' => 'That is not a valid date.',
                 'trial_date_past' => 'Pick a date in the future — a past date would not change anything.',

@@ -385,9 +385,11 @@ new class extends Component {
         };
     }
 
-    private function refreshPreview(PreviewService $service): void
+    private function refreshPreview(PreviewService $service, ?Billable $billable = null): void
     {
-        $billable = $this->readableBillable();
+        // confirmAndPay() passes the billable it authorized and reads the quantities from:
+        // read twice, a quantity moved in between was priced but not sent with the payment.
+        $billable ??= $this->readableBillable();
         if (! $billable || ! $this->selectedPlan) {
             return;
         }
@@ -664,7 +666,7 @@ new class extends Component {
         // hands `amount_gross` to Mollie verbatim, and the webhook treats whatever
         // was actually paid as the source of truth — so the number handed over here
         // must come from PreviewService in this request, not from the snapshot.
-        $this->refreshPreview($previewService);
+        $this->refreshPreview($previewService, $billable);
 
         // The view greys the button out on a blocking preview error; a direct call does not
         // see the view. Seats the target plan cannot sell would otherwise ride along in the
@@ -693,6 +695,10 @@ new class extends Component {
             $billable->getActiveBillingAddonCodes(),
             (array) ($this->preview['incompatibleAddons'] ?? []),
         ));
+        // The quantities the preview priced them at travel with the codes.
+        $addonQuantities = \GraystackIT\MollieBilling\Support\AddonQuantities::aboveOne(
+            \GraystackIT\MollieBilling\Support\AddonQuantities::resolve($billable, $addonCodes),
+        );
 
         // The coupon has to travel with the payment, not just with the price.
         //
@@ -736,6 +742,7 @@ new class extends Component {
                 'plan_code' => (string) $this->selectedPlan,
                 'interval' => (string) $this->selectedInterval,
                 'addon_codes' => $addonCodes,
+                'addon_quantities' => $addonQuantities,
                 'extra_seats' => $extraSeats,
                 'coupon_code' => $this->appliedCouponCodes[0] ?? null,
                 'amount_gross' => $grossAmount,
@@ -750,6 +757,7 @@ new class extends Component {
                 'plan_code' => $this->selectedPlan,
                 'interval' => $this->selectedInterval,
                 'addon_codes' => $addonCodes,
+                'addon_quantities' => $addonQuantities,
                 'extra_seats' => $extraSeats,
                 'coupon_code' => $this->appliedCouponCodes[0] ?? null,
                 'amount_gross' => $grossAmount,
@@ -1758,6 +1766,10 @@ new class extends Component {
                                 {{-- The refusal's own sentence: seats and add-ons, a booking, or a plan
                                      change under an open usage amount each say something different. --}}
                                 {{ $error['message'] ?? __('billing::portal.error_past_due_expansion') }}
+                            </flux:callout>
+                        @elseif (($error['type'] ?? '') === 'addon_quantity_out_of_range')
+                            <flux:callout variant="danger" icon="exclamation-triangle" dusk="change-refused-addon-quantity">
+                                {{ $error['message'] ?? '' }}
                             </flux:callout>
                         @elseif (($error['type'] ?? '') === 'subscription_ended')
                             <flux:callout variant="danger" icon="exclamation-triangle" dusk="change-refused-subscription-ended">
