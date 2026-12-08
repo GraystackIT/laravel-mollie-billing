@@ -80,3 +80,43 @@ it('reports a times subscription that goes on charging', function (): void {
         ->and(SubscriptionCanaryWorld::timesEnd('daily', 10, 4, 'active', null, null))
         ->toBe(['ended' => null, 'problem' => null]);
 });
+
+// ── The daily world ──────────────────────────────────────────────────────────────
+
+it('keeps the daily world while its subscription runs and its mandate is valid', function (): void {
+    $verdict = SubscriptionCanaryWorld::dailyVerdict(['id' => 'mdt_d', 'status' => 'valid'], null, 4, 10, null, null, '2026-12-12T08:00:00+00:00');
+
+    expect($verdict)->toBe(['replace' => false, 'outcome' => null, 'observation' => null, 'problem' => null]);
+});
+
+it('reports a daily world whose mandate died before the last charge as a problem and replaces it', function (): void {
+    $verdict = SubscriptionCanaryWorld::dailyVerdict(['id' => 'mdt_d', 'http' => 410], null, 6, 10, null, null, '2026-12-12T08:00:00+00:00');
+
+    expect($verdict['replace'])->toBeTrue()
+        ->and($verdict['problem'])->toContain('before its subscription ended')->toContain('6 of 10')
+        ->and($verdict['observation'])->toBeNull();
+
+    $gone = SubscriptionCanaryWorld::dailyVerdict(['id' => 'mdt_d', 'status' => 'valid'], 410, 6, 10, null, null, '2026-12-12T08:00:00+00:00');
+    expect($gone['replace'])->toBeTrue()->and($gone['problem'])->toContain('subscription is gone (410)');
+});
+
+it('records a mandate gone after the daily subscription ended as an observation, the way the worlds of November died', function (): void {
+    $verdict = SubscriptionCanaryWorld::dailyVerdict(['id' => 'mdt_d', 'http' => 410], null, 10, 10, 'canceled at its last charge', '2026-12-18T08:15:00+00:00', '2026-12-18T08:15:00+00:00');
+
+    expect($verdict['replace'])->toBeTrue()
+        ->and($verdict['problem'])->toBeNull()
+        ->and($verdict['outcome'])->toBe('mandate gone (410) after the subscription ended (canceled at its last charge)')
+        ->and($verdict['observation'])->toContain('ended the mandate');
+});
+
+it('watches a valid mandate for two days after the end, then records that it survived', function (): void {
+    $seen = '2026-12-18T08:15:00+00:00';
+    $valid = ['id' => 'mdt_d', 'status' => 'valid'];
+
+    expect(SubscriptionCanaryWorld::dailyVerdict($valid, null, 10, 10, 'completed', $seen, '2026-12-19T08:15:00+00:00')['replace'])->toBeFalse();
+
+    $verdict = SubscriptionCanaryWorld::dailyVerdict($valid, null, 10, 10, 'completed', $seen, '2026-12-20T08:15:00+00:00');
+    expect($verdict['replace'])->toBeTrue()
+        ->and($verdict['problem'])->toBeNull()
+        ->and($verdict['outcome'])->toBe('mandate still valid 48h after the subscription ended');
+});

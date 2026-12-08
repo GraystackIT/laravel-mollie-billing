@@ -64,6 +64,71 @@ final class SubscriptionCanaryWorld
         return $reasons;
     }
 
+    /** How long the daily world is watched after its subscription ended, before it is replaced. */
+    public const DAILY_WATCH_AFTER_END_HOURS = 48;
+
+    /**
+     * What becomes of the daily world after this visit.
+     *
+     * The daily world exists for one question (asked since the worlds of 15 and 28 November
+     * 2026 both lost their mandate within a day of their `daily` subscription's tenth and last
+     * charge): **does Mollie end a mandate when a `times` subscription on it ends?** Kept apart
+     * from the main world so the answer cannot take `monthly`, `month_end` and `pinned` with it.
+     *
+     *  - mandate (or subscription) gone before the subscription ended → a problem: nothing the
+     *    hypothesis explains; the world is replaced;
+     *  - mandate gone after it ended → an observation: the hypothesis holds once more;
+     *  - mandate still valid {@see DAILY_WATCH_AFTER_END_HOURS} after the end was seen → an
+     *    observation: it does not hold this time;
+     *  - otherwise the world is kept.
+     *
+     * The verdict a replaced world carries is its `outcome`.
+     *
+     * @param  array{id: string, status?: ?string, http?: ?int}  $mandate
+     * @param  ?int  $subscriptionHttp  the error status of the subscription's GET, null when it answered
+     * @param  ?string  $ended  how the subscription ended ({@see timesEnd()}), null while it runs
+     * @param  ?string  $endedSeenAt  when a visit first saw it ended
+     * @return array{replace: bool, outcome: ?string, observation: ?string, problem: ?string}
+     */
+    public static function dailyVerdict(array $mandate, ?int $subscriptionHttp, int $charges, int $times, ?string $ended, ?string $endedSeenAt, string $now): array
+    {
+        $mandateGone = in_array($mandate['http'] ?? null, self::GONE, true) || ($mandate['status'] ?? null) === 'invalid';
+        $how = in_array($mandate['http'] ?? null, self::GONE, true) ? "gone ({$mandate['http']})" : 'invalid';
+
+        if ($ended === null && ($mandateGone || in_array($subscriptionHttp, self::GONE, true))) {
+            $what = $mandateGone ? "mandate {$mandate['id']} is {$how}" : "its subscription is gone ({$subscriptionHttp})";
+
+            return [
+                'replace' => true,
+                'outcome' => "died before the end: {$what} after {$charges} of {$times} charges",
+                'observation' => null,
+                'problem' => "The daily world died before its subscription ended: {$what} after {$charges} of {$times} charges. "
+                    .'Nothing in the canary revokes outside a reset. The world was replaced.',
+            ];
+        }
+
+        if ($ended !== null && $mandateGone) {
+            return [
+                'replace' => true,
+                'outcome' => "mandate {$how} after the subscription ended ({$ended})",
+                'observation' => "daily world: mandate {$mandate['id']} is {$how} after its subscription ended ({$ended}) — Mollie ended the mandate with the `times` subscription again. World replaced.",
+                'problem' => null,
+            ];
+        }
+
+        if ($ended !== null && $endedSeenAt !== null
+            && strtotime($now) - strtotime($endedSeenAt) >= self::DAILY_WATCH_AFTER_END_HOURS * 3600) {
+            return [
+                'replace' => true,
+                'outcome' => 'mandate still valid '.self::DAILY_WATCH_AFTER_END_HOURS.'h after the subscription ended',
+                'observation' => "daily world: mandate {$mandate['id']} still valid ".self::DAILY_WATCH_AFTER_END_HOURS."h after its subscription ended ({$ended}) — this time Mollie kept it. World replaced.",
+                'problem' => null,
+            ];
+        }
+
+        return ['replace' => false, 'outcome' => null, 'observation' => null, 'problem' => null];
+    }
+
     /**
      * How a subscription with `times` ended once its last charge was made.
      *

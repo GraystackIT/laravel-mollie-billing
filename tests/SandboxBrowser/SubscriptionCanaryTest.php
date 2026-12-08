@@ -63,6 +63,17 @@ use Mollie\Laravel\Facades\Mollie;
  * did), moves the old world to `previous_worlds`, tears down what is left of it at Mollie
  * and builds a new one. The next visit looks at the new world.
  *
+ * **The daily subscription lives in a world of its own** (`daily_world`: its own customer,
+ * mandate and subscription), since 8 December 2026. Both dead worlds above lost their mandate
+ * within a day of their `daily` subscription's tenth and last charge (25 November, 8 December),
+ * and the mandate took `monthly`, `month_end` and `pinned` with it. The daily world asks that
+ * question on its own: when its subscription has ended, its mandate is watched for
+ * {@see SubscriptionCanaryWorld::DAILY_WATCH_AFTER_END_HOURS} hours, the answer is recorded
+ * (an observation, not a failure — the package does not use `times`), and a new daily world is
+ * built. Only a daily world that dies *before* its last charge is a problem
+ * ({@see SubscriptionCanaryWorld::dailyVerdict()}). Replaced daily worlds are kept in
+ * `previous_daily_worlds` with their `outcome`.
+ *
  * Run it daily (the cloud canary, `.github/workflows/renewal-canary.yml`, after the renewal
  * replay canary). It is `incomplete`, not failed, while there is nothing new to observe.
  * State lives in a JSON file — `MOLLIE_BILLING_CANARY_STATE`, default
@@ -126,8 +137,6 @@ class SubscriptionCanaryTest extends SandboxTestCase
         }
 
         return [
-            // The fast signal: a charge every day, ten of them, then it ends.
-            'daily' => ['interval' => '1 day', 'amount' => '1.00', 'start' => $today->addDay()->toDateString(), 'times' => 10],
             // The ordinary case, from tomorrow.
             'monthly' => ['interval' => '1 month', 'amount' => '34.51', 'start' => $today->addDay()->toDateString(), 'times' => null],
             // The month-end question: 31st → February → ?
@@ -135,6 +144,16 @@ class SubscriptionCanaryTest extends SandboxTestCase
             // A start date PATCHed after a charge: refused since 17 November 2026 — watched.
             'pinned' => ['interval' => '1 month', 'amount' => '34.51', 'start' => $today->addDay()->toDateString(), 'times' => null],
         ];
+    }
+
+    /**
+     * The daily world's one subscription: a charge every day, ten of them, then it ends.
+     *
+     * @return array{interval: string, amount: string, start: string, times: int}
+     */
+    private static function dailyPlan(CarbonImmutable $today): array
+    {
+        return ['interval' => '1 day', 'amount' => '1.00', 'start' => $today->addDay()->toDateString(), 'times' => 10];
     }
 
     public function test_the_canary_subscriptions_behave_the_way_the_package_assumes(): void
@@ -183,6 +202,8 @@ class SubscriptionCanaryTest extends SandboxTestCase
         // Builds a new world, or whatever a world is missing (a subscription added to the
         // plan later, a build that died half-way).
         $state = $this->ensureWorld($state ?? [], $observations);
+        $dailyCreated = ! isset($state['daily_world']['subscription']);
+        $state = $this->ensureDailyWorld($state, $observations);
 
         if ($created) {
             $this->finishVisit($state, $now, $observations, $problems, created: true, rebuilt: false);
@@ -193,6 +214,27 @@ class SubscriptionCanaryTest extends SandboxTestCase
                 'Canary created — nothing to observe before Mollie\'s scheduler has run. '
                 .'Customer '.$state['customer_id'].', mandate '.$state['mandate_id'].', subscriptions '.json_encode($ids).'.'
             );
+        }
+
+        // The `daily` subscription of a world built before 8 December 2026 shares the main
+        // world's mandate — whose end is the question the daily world now asks on its own.
+        if (isset($state['subscriptions']['daily'])) {
+            $retired = $state['subscriptions']['daily'];
+
+            try {
+                Mollie::send(new CancelSubscriptionRequest((string) $state['customer_id'], (string) $retired['id']));
+            } catch (\Throwable) {
+                // already ended
+            }
+
+            $state['retired_subscriptions']['daily'] = $retired + ['retired_at' => $now->toIso8601String()];
+            unset($state['subscriptions']['daily']);
+            self::writeState($state);
+            $observations[] = "daily: moved to a world of its own; {$retired['id']} of the main world cancelled";
+        }
+
+        if (! $dailyCreated) {
+            $state = $this->visitDailyWorld($state, $now, $observations, $problems);
         }
 
         $mandate = $this->readMandate($state);
@@ -256,47 +298,7 @@ class SubscriptionCanaryTest extends SandboxTestCase
                 }
             }
 
-            $known = array_column($plan['payments'] ?? [], 'id');
-            $rows = [];
-
-            foreach ($payments as $index => $payment) {
-                $chargedAt = CarbonImmutable::parse((string) $payment->createdAt)->utc();
-                $candidates = self::cycleCandidates($plan, $index);
-
-                $rows[] = [
-                    'id' => (string) $payment->id,
-                    'created_at' => $chargedAt->toIso8601String(),
-                    'paid_at' => isset($payment->paidAt) ? (string) $payment->paidAt : null,
-                    'status' => (string) $payment->status,
-                    'amount' => (string) $payment->amount->value,
-                    'expected_cycle' => $candidates,
-                ];
-
-                if (! in_array((string) $payment->id, $known, true)) {
-                    $observations[] = "{$name}: charge #{$index} {$payment->id} created {$chargedAt->toIso8601String()} ({$payment->status}, {$payment->amount->value})";
-                }
-
-                // The claim cycleStart() rests on.
-                if (! in_array($chargedAt->toDateString(), $candidates, true)) {
-                    $problems[] = "{$name} #{$index} ({$payment->id}): created {$chargedAt->toIso8601String()}, expected the cycle date ".implode(' or ', $candidates);
-                }
-
-                if ((string) $payment->amount->value !== $plan['amount']) {
-                    $problems[] = "{$name} #{$index}: charged {$payment->amount->value}, the subscription holds {$plan['amount']}";
-                }
-
-                if ((string) ($payment->subscriptionId ?? '') !== $plan['id']) {
-                    $problems[] = "{$name} #{$index}: the payment does not name its subscription";
-                }
-
-                if (($payment->metadata->canary ?? null) !== $name) {
-                    $problems[] = "{$name} #{$index}: the subscription's metadata was not copied onto the payment";
-                }
-
-                if ((string) ($payment->sequenceType ?? '') !== 'recurring') {
-                    $problems[] = "{$name} #{$index}: sequenceType is ".($payment->sequenceType ?? 'missing');
-                }
-            }
+            $rows = $this->checkCharges($name, $plan, $payments, $observations, $problems);
 
             // Which way the cadence goes after February — recorded the day it is known.
             if ($name === 'month_end') {
@@ -361,6 +363,62 @@ class SubscriptionCanaryTest extends SandboxTestCase
     }
 
     /**
+     * Each charge of a subscription held against what the package assumes; the rows to keep.
+     *
+     * @param  array<string, mixed>  $plan
+     * @param  list<object>  $payments  oldest first
+     * @param  list<string>  $observations
+     * @param  list<string>  $problems
+     * @return list<array<string, mixed>>
+     */
+    private function checkCharges(string $name, array $plan, array $payments, array &$observations, array &$problems): array
+    {
+        $known = array_column($plan['payments'] ?? [], 'id');
+        $rows = [];
+
+        foreach ($payments as $index => $payment) {
+            $chargedAt = CarbonImmutable::parse((string) $payment->createdAt)->utc();
+            $candidates = self::cycleCandidates($plan, $index);
+
+            $rows[] = [
+                'id' => (string) $payment->id,
+                'created_at' => $chargedAt->toIso8601String(),
+                'paid_at' => isset($payment->paidAt) ? (string) $payment->paidAt : null,
+                'status' => (string) $payment->status,
+                'amount' => (string) $payment->amount->value,
+                'expected_cycle' => $candidates,
+            ];
+
+            if (! in_array((string) $payment->id, $known, true)) {
+                $observations[] = "{$name}: charge #{$index} {$payment->id} created {$chargedAt->toIso8601String()} ({$payment->status}, {$payment->amount->value})";
+            }
+
+            // The claim cycleStart() rests on.
+            if (! in_array($chargedAt->toDateString(), $candidates, true)) {
+                $problems[] = "{$name} #{$index} ({$payment->id}): created {$chargedAt->toIso8601String()}, expected the cycle date ".implode(' or ', $candidates);
+            }
+
+            if ((string) $payment->amount->value !== $plan['amount']) {
+                $problems[] = "{$name} #{$index}: charged {$payment->amount->value}, the subscription holds {$plan['amount']}";
+            }
+
+            if ((string) ($payment->subscriptionId ?? '') !== $plan['id']) {
+                $problems[] = "{$name} #{$index}: the payment does not name its subscription";
+            }
+
+            if (($payment->metadata->canary ?? null) !== $name) {
+                $problems[] = "{$name} #{$index}: the subscription's metadata was not copied onto the payment";
+            }
+
+            if ((string) ($payment->sequenceType ?? '') !== 'recurring') {
+                $problems[] = "{$name} #{$index}: sequenceType is ".($payment->sequenceType ?? 'missing');
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
      * The mandate as Mollie has it now. A 404/410 is an answer (the world is dead), not an error.
      *
      * @param  array<string, mixed>  $state
@@ -403,7 +461,7 @@ class SubscriptionCanaryTest extends SandboxTestCase
             ." ({$lastAlive}). The canary never revokes or cancels outside a reset, so somebody or something else did."
             .' The world was moved to previous_worlds and rebuilt; the next visit looks at the new one.';
 
-        $archived = array_diff_key($state, array_flip(['previous_worlds', 'visits']));
+        $archived = array_diff_key($state, array_flip(['previous_worlds', 'visits', 'daily_world', 'previous_daily_worlds']));
         $archived['died'] = [
             'detected_at' => $now->toIso8601String(),
             'reasons' => $reasons,
@@ -415,6 +473,8 @@ class SubscriptionCanaryTest extends SandboxTestCase
         $carry = [
             'previous_worlds' => [...($state['previous_worlds'] ?? []), $archived],
             'visits' => $state['visits'] ?? [],
+            // The daily world lives on its own; a dead main world does not take it along.
+            ...array_intersect_key($state, array_flip(['daily_world', 'previous_daily_worlds'])),
         ];
         self::writeState($carry);
 
@@ -616,6 +676,166 @@ class SubscriptionCanaryTest extends SandboxTestCase
     }
 
     /**
+     * Build whatever the daily world lacks, writing the state after every step.
+     *
+     * @param  array<string, mixed>  $state
+     * @param  list<string>  $observations
+     * @return array<string, mixed>
+     */
+    private function ensureDailyWorld(array $state, array &$observations): array
+    {
+        $today = CarbonImmutable::now('UTC')->startOfDay();
+        $world = $state['daily_world'] ?? [];
+
+        if (isset($world['subscription'])) {
+            return $state;
+        }
+
+        if (! isset($world['customer_id'])) {
+            $customer = Mollie::send(new CreateCustomerRequest(
+                name: 'Billing canary daily — do not delete',
+                email: 'billing-canary-daily-'.bin2hex(random_bytes(4)).'@example.test',
+            ));
+
+            $world = ['created_at' => CarbonImmutable::now('UTC')->toIso8601String(), 'customer_id' => (string) $customer->id];
+            $state['daily_world'] = $world;
+            self::writeState($state);
+        }
+
+        if (! isset($world['mandate_id'])) {
+            $mandate = Mollie::send(new CreateMandateRequest(
+                customerId: (string) $world['customer_id'],
+                method: 'directdebit',
+                consumerName: 'Billing canary daily',
+                consumerAccount: self::TEST_IBAN,
+            ));
+
+            $world['mandate_id'] = (string) $mandate->id;
+            $state['daily_world'] = $world;
+            self::writeState($state);
+        }
+
+        $plan = self::dailyPlan($today);
+        $world['subscription'] = $this->createSubscription($world, 'daily', $plan, $today);
+        $state['daily_world'] = $world;
+        self::writeState($state);
+
+        $observations[] = "daily world built: customer {$world['customer_id']}, mandate {$world['mandate_id']}, subscription {$world['subscription']['id']} from {$plan['start']}";
+
+        return $state;
+    }
+
+    /**
+     * Read the daily world: its charges like any subscription's, how it ended, and what became
+     * of its mandate after the end ({@see SubscriptionCanaryWorld::dailyVerdict()}). A world
+     * with a verdict is archived, torn down and built anew.
+     *
+     * @param  array<string, mixed>  $state
+     * @param  list<string>  $observations
+     * @param  list<string>  $problems
+     * @return array<string, mixed>
+     */
+    private function visitDailyWorld(array $state, CarbonImmutable $now, array &$observations, array &$problems): array
+    {
+        $world = $state['daily_world'];
+        $plan = $world['subscription'];
+        $mandate = $this->readMandate($world);
+
+        if (($mandate['status'] ?? null) === 'valid') {
+            $world['mandate_last_valid_at'] = $now->toIso8601String();
+        }
+
+        $subscriptionHttp = null;
+        $payments = [];
+
+        try {
+            $subscription = Mollie::send(new GetSubscriptionRequest((string) $world['customer_id'], (string) $plan['id']));
+
+            foreach (Mollie::send(new GetPaginatedSubscriptionPaymentsRequest((string) $world['customer_id'], (string) $plan['id'])) as $payment) {
+                $payments[] = $payment;
+            }
+
+            usort($payments, static fn ($a, $b): int => strcmp((string) $a->createdAt, (string) $b->createdAt));
+
+            $rows = $this->checkCharges('daily', $plan, $payments, $observations, $problems);
+            $status = (string) $subscription->status;
+            $canceledAt = isset($subscription->canceledAt) ? (string) $subscription->canceledAt : null;
+            $end = SubscriptionCanaryWorld::timesEnd('daily', (int) $plan['times'], count($payments), $status, $canceledAt, $rows === [] ? null : end($rows)['created_at']);
+
+            if ($end['problem'] !== null) {
+                $problems[] = $end['problem'];
+            }
+
+            if ($end['ended'] !== null && ($plan['ended'] ?? null) === null) {
+                $plan['ended'] = $end['ended'];
+                $world['ended_seen_at'] = $now->toIso8601String();
+                $observations[] = "daily: ended after its {$plan['times']} charges — {$end['ended']}; its mandate is watched for "
+                    .SubscriptionCanaryWorld::DAILY_WATCH_AFTER_END_HOURS.'h';
+            }
+
+            $plan['status'] = $status;
+            $plan['canceled_at'] = $canceledAt;
+            $plan['next_payment_date'] = isset($subscription->nextPaymentDate) ? (string) $subscription->nextPaymentDate : null;
+            $plan['payments'] = $rows;
+        } catch (ApiException $e) {
+            if (! in_array($e->getCode(), SubscriptionCanaryWorld::GONE, true)) {
+                throw $e;
+            }
+
+            $subscriptionHttp = $e->getCode();
+        }
+
+        if (($plan['ended'] ?? null) !== null) {
+            $world['mandate_after_end'][] = ['at' => $now->toIso8601String(), 'status' => $mandate['status'], 'http' => $mandate['http']];
+        }
+
+        $world['subscription'] = $plan;
+        $state['daily_world'] = $world;
+        self::writeState($state);
+
+        $verdict = SubscriptionCanaryWorld::dailyVerdict(
+            $mandate,
+            $subscriptionHttp,
+            count($plan['payments'] ?? []),
+            (int) $plan['times'],
+            $plan['ended'] ?? null,
+            $world['ended_seen_at'] ?? null,
+            $now->toIso8601String(),
+        );
+
+        if (! $verdict['replace']) {
+            return $state;
+        }
+
+        if ($verdict['observation'] !== null) {
+            $observations[] = $verdict['observation'];
+        }
+
+        if ($verdict['problem'] !== null) {
+            $problems[] = $verdict['problem'];
+        }
+
+        // History first, so a failure below cannot report this world twice.
+        $state['previous_daily_worlds'] = [...($state['previous_daily_worlds'] ?? []), $world + [
+            'outcome' => $verdict['outcome'],
+            'replaced_at' => $now->toIso8601String(),
+        ]];
+        unset($state['daily_world']);
+        self::writeState($state);
+
+        $this->tearDownWorld(['customer_id' => $world['customer_id'], 'mandate_id' => $world['mandate_id'] ?? null, 'subscriptions' => [$plan]]);
+
+        try {
+            $state = $this->ensureDailyWorld($state, $observations);
+        } catch (\Throwable $e) {
+            $state = self::readState() ?? $state;
+            $problems[] = 'Rebuilding the daily world failed half-way ('.$e->getMessage().'); the next visit builds the rest.';
+        }
+
+        return $state;
+    }
+
+    /**
      * @param  array<string, mixed>  $state
      * @param  array{interval: string, amount: string, start: string, times: ?int}  $plan
      * @return array<string, mixed>
@@ -685,6 +905,10 @@ class SubscriptionCanaryTest extends SandboxTestCase
         // The current world and, should one of their tear-downs have failed, the earlier ones.
         foreach ([$state, ...($state['previous_worlds'] ?? [])] as $world) {
             $this->tearDownWorld($world);
+        }
+
+        foreach (array_filter([$state['daily_world'] ?? null, ...($state['previous_daily_worlds'] ?? [])]) as $daily) {
+            $this->tearDownWorld($daily + ['subscriptions' => isset($daily['subscription']) ? [$daily['subscription']] : []]);
         }
 
         @unlink(self::statePath());

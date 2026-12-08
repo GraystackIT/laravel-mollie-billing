@@ -149,11 +149,12 @@ start date is not today. The dates are in the table below.
 No single run can watch Mollie's scheduler: it runs daily, and the earliest start date of
 a subscription is tomorrow. `SubscriptionCanaryTest` is therefore not a run but a visit.
 
-- **First call**: creates one customer with a direct-debit mandate and four
-  subscriptions — `daily` (a charge every day, ten times, then `completed`), `monthly`
-  (from tomorrow), `month_end` (from the next 31st), `pinned` (from tomorrow; added on
-  16 November 2026, a canary created before grows it on its next visit) — and writes their
-  ids to a state file.
+- **First call**: creates one customer with a direct-debit mandate and three
+  subscriptions — `monthly` (from tomorrow), `month_end` (from the next 31st), `pinned`
+  (from tomorrow; added on 16 November 2026, a canary created before grows it on its next
+  visit) — and, apart from them, the **daily world**: a customer and mandate of its own with
+  one subscription `daily` (a charge every day, ten times, then it ends). It writes all ids to
+  a state file.
   It reports `incomplete`: there is nothing to observe yet.
 - **Every later call**: lists the payments Mollie has created for each subscription and
   asserts
@@ -194,6 +195,24 @@ ended, or the `times` subscription ended before its last charge, the visit
 2. moves the old world to `previous_worlds` (with `died`: reasons, when, last valid), cancels
    what is left of it at Mollie and deletes its customer;
 3. builds a new world in the same visit. The next visit looks at the new one.
+
+**The daily world.** The world of 28 November died the same way, between 7 December 21:49
+and 8 December 20:21 UTC — and both deaths followed, within a day, the tenth and last charge of
+the `daily` subscription (25 November ~00:20, 8 December 00:18 UTC). Nobody revoked anything.
+The working hypothesis: *Mollie ends a mandate when a `times` subscription on it ends* — which
+took `monthly`, `month_end` and `pinned` with it every ten days. The package never uses
+`times`, so this is no risk to it, but it cost the canary its long-run observations.
+
+Since 8 December 2026 `daily` therefore lives in a world of its own (`daily_world` in the
+state file), and keeps running: every visit reads its charges like any other subscription's;
+when it has ended, its mandate is read on every visit (`mandate_after_end`) for 48 hours. Then
+the world is archived in `previous_daily_worlds` with its `outcome` — *mandate gone (410) after
+the subscription ended* or *mandate still valid 48h after* — reported as an **observation**,
+torn down, and a new daily world is built. A daily world whose mandate or subscription
+disappears **before** its last charge is a **problem**: the hypothesis does not explain it. A
+main world that still holds a `daily` subscription has it cancelled on its next visit
+(`retired_subscriptions`). The first daily world ends about ten days after its first charge —
+the first answer is due around 19 December 2026.
 
 A world whose build died half-way (a customer without mandate, missing subscriptions) is
 finished by the next visit.
@@ -270,6 +289,7 @@ package assumes it does not.
 | "does not name its subscription" / "metadata was not copied" | a renewal webhook finds its billable through exactly these two fields | highest priority: without them `MollieWebhookController` reports a paid payment without a billable |
 | "sequenceType is …" | the handlers route on it | as above |
 | "… charges made and the subscription is …, not ended" / "… charges made, the subscription was created with times …" | only the canary uses `times`; the package does not | record it; no package behaviour depends on it |
+| "The daily world died before its subscription ended: …" | the daily world lost its mandate or subscription before its tenth charge — not what the hypothesis (a `times` subscription takes its mandate when it ends) explains | look in the Mollie dashboard (test mode) for the daily customer; the world is already replaced |
 | "The canary's world … is dead: …" | nothing by itself — the package does not revoke the canary's mandate. It is reported once; the world is rebuilt | see "When a world dies" above |
 | "Rebuilding the world failed half-way" | nothing about Mollie's behaviour | the next visit builds the rest |
 | a network error, a 401, or a *skipped* run ("No Mollie test key") | nothing about Mollie's behaviour | the workflow retries a visit that died without a finding once; if it is still red, fix the environment — a missed day loses nothing, the next visit sees all payments made in between |
