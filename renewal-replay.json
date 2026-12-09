@@ -577,7 +577,7 @@
             "done": true
         }
     },
-    "jobs_ran_on": "2026-12-08",
+    "jobs_ran_on": "2026-12-09",
     "jobs_runs": [
         "2026-11-26T20:52:03+00:00",
         "2026-11-27T08:15:47+00:00",
@@ -590,7 +590,8 @@
         "2026-12-05T17:09:25+00:00",
         "2026-12-06T17:03:49+00:00",
         "2026-12-07T21:49:09+00:00",
-        "2026-12-08T20:21:43+00:00"
+        "2026-12-08T20:21:43+00:00",
+        "2026-12-09T23:25:06+00:00"
     ],
     "events": [
         {
@@ -842,9 +843,20 @@
             "problems": [],
             "warnings": [],
             "log": []
+        },
+        {
+            "at": "2026-12-09T23:25:10+00:00",
+            "created_world": false,
+            "jobs_ran": true,
+            "observations": [
+                "Retry probes of 2026-12-07T21:49:12+00:00: as the baseline"
+            ],
+            "problems": [],
+            "warnings": [],
+            "log": []
         }
     ],
-    "last_checked_at": "2026-12-08T20:21:49+00:00",
+    "last_checked_at": "2026-12-09T23:25:10+00:00",
     "last_problems": [],
     "receiver": {
         "webhooks": {
@@ -891,7 +903,7 @@
             }
         },
         "foreign_deliveries": 1,
-        "cursor": 37
+        "cursor": 38
     },
     "retry_probes": {
         "sets": [
@@ -983,7 +995,59 @@
                         "paid_at": "2026-12-07T21:49:29+00:00"
                     }
                 },
-                "completed_at": null
+                "completed_at": "2026-12-09T23:25:08+00:00",
+                "summaries": {
+                    "503x3": {
+                        "attempts": 4,
+                        "outcomes": [
+                            "http-503",
+                            "http-503",
+                            "http-503",
+                            "ok"
+                        ],
+                        "first_at": "2026-12-07T21:49:25.571Z",
+                        "last_at": "2026-12-07T21:56:25.533Z",
+                        "intervals_s": [
+                            61,
+                            119,
+                            240
+                        ],
+                        "span_s": 420,
+                        "ended_ok": true,
+                        "attempts_after_first_ok": 0
+                    },
+                    "500always": {
+                        "attempts": 10,
+                        "outcomes": [
+                            "http-500",
+                            "http-500",
+                            "http-500",
+                            "http-500",
+                            "http-500",
+                            "http-500",
+                            "http-500",
+                            "http-500",
+                            "http-500",
+                            "http-500"
+                        ],
+                        "first_at": "2026-12-07T21:49:30.141Z",
+                        "last_at": "2026-12-08T23:49:29.367Z",
+                        "intervals_s": [
+                            59,
+                            120,
+                            240,
+                            481,
+                            960,
+                            1740,
+                            3600,
+                            7200,
+                            79199
+                        ],
+                        "span_s": 93599,
+                        "ended_ok": false,
+                        "attempts_after_first_ok": 0
+                    }
+                }
             }
         ],
         "baseline": {

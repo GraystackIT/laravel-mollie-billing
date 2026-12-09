@@ -365,20 +365,24 @@
             "problems": [
                 "The canary's world (created 2026-11-28T08:36:00+00:00) is dead: mandate mdt_2yqppcWmZw is gone (410) (mandate last seen valid 2026-12-07T21:49:32+00:00). The canary never revokes or cancels outside a reset, so somebody or something else did. The world was moved to previous_worlds and rebuilt; the next visit looks at the new one."
             ]
+        },
+        {
+            "at": "2026-12-09T23:25:11+00:00",
+            "created_world": false,
+            "rebuilt_world": false,
+            "observations": [
+                "daily world built: customer cst_DRitzmAs2P, mandate mdt_Bk3s8phF4m, subscription sub_WkMnEisqEs from 2026-12-10",
+                "daily: moved to a world of its own; sub_R4DyrNdLTb of the main world cancelled",
+                "monthly: charge #0 tr_e2ZmXMdTGbhjykzAC8faJ created 2026-12-09T00:31:15+00:00 (pending, 34.51)",
+                "pinned: a later start date (2027-01-12) was refused: already charged, newest charge pending",
+                "pinned: charge #0 tr_PqsJ8tNaREhHKnJCC8faJ created 2026-12-09T00:31:15+00:00 (pending, 34.51)"
+            ],
+            "problems": []
         }
     ],
     "created_at": "2026-12-08T20:21:57+00:00",
     "customer_id": "cst_UX7YFkrajE",
     "subscriptions": {
-        "daily": {
-            "interval": "1 day",
-            "amount": "1.00",
-            "start": "2026-12-09",
-            "times": 10,
-            "id": "sub_R4DyrNdLTb",
-            "status": "active",
-            "next_payment_date": "2026-12-09"
-        },
         "monthly": {
             "interval": "1 month",
             "amount": "34.51",
@@ -386,7 +390,20 @@
             "times": null,
             "id": "sub_86d56QahwN",
             "status": "active",
-            "next_payment_date": "2026-12-09"
+            "next_payment_date": "2027-01-09",
+            "canceled_at": null,
+            "payments": [
+                {
+                    "id": "tr_e2ZmXMdTGbhjykzAC8faJ",
+                    "created_at": "2026-12-09T00:31:15+00:00",
+                    "paid_at": null,
+                    "status": "pending",
+                    "amount": "34.51",
+                    "expected_cycle": [
+                        "2026-12-09"
+                    ]
+                }
+            ]
         },
         "month_end": {
             "interval": "1 month",
@@ -395,7 +412,9 @@
             "times": null,
             "id": "sub_FUxAnKgZcv",
             "status": "active",
-            "next_payment_date": "2026-12-31"
+            "next_payment_date": "2026-12-31",
+            "canceled_at": null,
+            "payments": []
         },
         "pinned": {
             "interval": "1 month",
@@ -404,12 +423,60 @@
             "times": null,
             "id": "sub_Pha7SMrWDr",
             "status": "active",
-            "next_payment_date": "2026-12-09"
+            "next_payment_date": "2027-01-09",
+            "start_date_answers": [
+                {
+                    "at": "2026-12-09T23:25:15+00:00",
+                    "sent": "2027-01-12",
+                    "kind": "later",
+                    "newest_charge": "tr_PqsJ8tNaREhHKnJCC8faJ",
+                    "newest_charge_status": "pending",
+                    "answer": "refused: already charged"
+                }
+            ],
+            "canceled_at": null,
+            "payments": [
+                {
+                    "id": "tr_PqsJ8tNaREhHKnJCC8faJ",
+                    "created_at": "2026-12-09T00:31:15+00:00",
+                    "paid_at": null,
+                    "status": "pending",
+                    "amount": "34.51",
+                    "expected_cycle": [
+                        "2026-12-09"
+                    ]
+                }
+            ]
         }
     },
     "mandate_id": "mdt_aXzHpzpmXd",
-    "last_checked_at": "2026-12-08T20:21:49+00:00",
-    "last_problems": [
-        "The canary's world (created 2026-11-28T08:36:00+00:00) is dead: mandate mdt_2yqppcWmZw is gone (410) (mandate last seen valid 2026-12-07T21:49:32+00:00). The canary never revokes or cancels outside a reset, so somebody or something else did. The world was moved to previous_worlds and rebuilt; the next visit looks at the new one."
-    ]
+    "last_checked_at": "2026-12-09T23:25:11+00:00",
+    "last_problems": [],
+    "daily_world": {
+        "created_at": "2026-12-09T23:25:11+00:00",
+        "customer_id": "cst_DRitzmAs2P",
+        "mandate_id": "mdt_Bk3s8phF4m",
+        "subscription": {
+            "interval": "1 day",
+            "amount": "1.00",
+            "start": "2026-12-10",
+            "times": 10,
+            "id": "sub_WkMnEisqEs",
+            "status": "active",
+            "next_payment_date": "2026-12-11"
+        }
+    },
+    "retired_subscriptions": {
+        "daily": {
+            "interval": "1 day",
+            "amount": "1.00",
+            "start": "2026-12-09",
+            "times": 10,
+            "id": "sub_R4DyrNdLTb",
+            "status": "active",
+            "next_payment_date": "2026-12-09",
+            "retired_at": "2026-12-09T23:25:11+00:00"
+        }
+    },
+    "mandate_last_valid_at": "2026-12-09T23:25:11+00:00"
 }
