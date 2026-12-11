@@ -378,6 +378,17 @@
                 "pinned: charge #0 tr_PqsJ8tNaREhHKnJCC8faJ created 2026-12-09T00:31:15+00:00 (pending, 34.51)"
             ],
             "problems": []
+        },
+        {
+            "at": "2026-12-11T01:30:48+00:00",
+            "created_world": false,
+            "rebuilt_world": false,
+            "observations": [
+                "daily: charge #0 tr_HaZFpTzBZwytYAzwKihaJ created 2026-12-10T00:36:38+00:00 (pending, 1.00)",
+                "daily: charge #1 tr_iaR4PrZBjGQ5S6X6KJkaJ created 2026-12-11T00:30:47+00:00 (pending, 1.00)",
+                "pinned: today's date (2026-12-11) was refused: already charged"
+            ],
+            "problems": []
         }
     ],
     "created_at": "2026-12-08T20:21:57+00:00",
@@ -432,6 +443,14 @@
                     "newest_charge": "tr_PqsJ8tNaREhHKnJCC8faJ",
                     "newest_charge_status": "pending",
                     "answer": "refused: already charged"
+                },
+                {
+                    "at": "2026-12-11T01:30:51+00:00",
+                    "sent": "2027-01-12",
+                    "kind": "later",
+                    "newest_charge": "tr_PqsJ8tNaREhHKnJCC8faJ",
+                    "newest_charge_status": "pending",
+                    "answer": "refused: already charged"
                 }
             ],
             "canceled_at": null,
@@ -446,11 +465,19 @@
                         "2026-12-09"
                     ]
                 }
-            ]
+            ],
+            "start_date_today_answer": {
+                "at": "2026-12-11T01:30:51+00:00",
+                "sent": "2026-12-11",
+                "kind": "today",
+                "newest_charge": "tr_PqsJ8tNaREhHKnJCC8faJ",
+                "newest_charge_status": "pending",
+                "answer": "refused: already charged"
+            }
         }
     },
     "mandate_id": "mdt_aXzHpzpmXd",
-    "last_checked_at": "2026-12-09T23:25:11+00:00",
+    "last_checked_at": "2026-12-11T01:30:48+00:00",
     "last_problems": [],
     "daily_world": {
         "created_at": "2026-12-09T23:25:11+00:00",
@@ -463,8 +490,32 @@
             "times": 10,
             "id": "sub_WkMnEisqEs",
             "status": "active",
-            "next_payment_date": "2026-12-11"
-        }
+            "next_payment_date": "2026-12-12",
+            "canceled_at": null,
+            "payments": [
+                {
+                    "id": "tr_HaZFpTzBZwytYAzwKihaJ",
+                    "created_at": "2026-12-10T00:36:38+00:00",
+                    "paid_at": null,
+                    "status": "pending",
+                    "amount": "1.00",
+                    "expected_cycle": [
+                        "2026-12-10"
+                    ]
+                },
+                {
+                    "id": "tr_iaR4PrZBjGQ5S6X6KJkaJ",
+                    "created_at": "2026-12-11T00:30:47+00:00",
+                    "paid_at": null,
+                    "status": "pending",
+                    "amount": "1.00",
+                    "expected_cycle": [
+                        "2026-12-11"
+                    ]
+                }
+            ]
+        },
+        "mandate_last_valid_at": "2026-12-11T01:30:48+00:00"
     },
     "retired_subscriptions": {
         "daily": {
@@ -478,5 +529,5 @@
             "retired_at": "2026-12-09T23:25:11+00:00"
         }
     },
-    "mandate_last_valid_at": "2026-12-09T23:25:11+00:00"
+    "mandate_last_valid_at": "2026-12-11T01:30:48+00:00"
 }
