@@ -458,6 +458,18 @@
                 "daily: charge #8 tr_nohsVK4cpKtiz7KBWQ5bJ created 2026-12-18T00:22:02+00:00 (pending, 1.00)"
             ],
             "problems": []
+        },
+        {
+            "at": "2026-12-19T14:05:06+00:00",
+            "created_world": false,
+            "rebuilt_world": false,
+            "observations": [
+                "daily: charge #9 tr_73tfmNCJtYAwKG9Wfy7bJ created 2026-12-19T00:17:55+00:00 (pending, 1.00)",
+                "daily: ended after its 10 charges \u2014 canceled at its last charge; its mandate is watched for 48h",
+                "daily world: mandate mdt_Bk3s8phF4m is gone (410) after its subscription ended (canceled at its last charge) \u2014 Mollie ended the mandate with the `times` subscription again. World replaced.",
+                "daily world built: customer cst_Zsh6GNEnBK, mandate mdt_BrmutnSCQY, subscription sub_SY9hnbVk9C from 2026-12-20"
+            ],
+            "problems": []
         }
     ],
     "created_at": "2026-12-08T20:21:57+00:00",
@@ -584,6 +596,14 @@
                     "newest_charge": "tr_PqsJ8tNaREhHKnJCC8faJ",
                     "newest_charge_status": "pending",
                     "answer": "refused: already charged"
+                },
+                {
+                    "at": "2026-12-19T14:05:13+00:00",
+                    "sent": "2027-01-12",
+                    "kind": "later",
+                    "newest_charge": "tr_PqsJ8tNaREhHKnJCC8faJ",
+                    "newest_charge_status": "pending",
+                    "answer": "refused: already charged"
                 }
             ],
             "canceled_at": null,
@@ -610,116 +630,8 @@
         }
     },
     "mandate_id": "mdt_aXzHpzpmXd",
-    "last_checked_at": "2026-12-18T14:58:31+00:00",
+    "last_checked_at": "2026-12-19T14:05:06+00:00",
     "last_problems": [],
-    "daily_world": {
-        "created_at": "2026-12-09T23:25:11+00:00",
-        "customer_id": "cst_DRitzmAs2P",
-        "mandate_id": "mdt_Bk3s8phF4m",
-        "subscription": {
-            "interval": "1 day",
-            "amount": "1.00",
-            "start": "2026-12-10",
-            "times": 10,
-            "id": "sub_WkMnEisqEs",
-            "status": "active",
-            "next_payment_date": "2026-12-19",
-            "canceled_at": null,
-            "payments": [
-                {
-                    "id": "tr_HaZFpTzBZwytYAzwKihaJ",
-                    "created_at": "2026-12-10T00:36:38+00:00",
-                    "paid_at": null,
-                    "status": "pending",
-                    "amount": "1.00",
-                    "expected_cycle": [
-                        "2026-12-10"
-                    ]
-                },
-                {
-                    "id": "tr_iaR4PrZBjGQ5S6X6KJkaJ",
-                    "created_at": "2026-12-11T00:30:47+00:00",
-                    "paid_at": null,
-                    "status": "pending",
-                    "amount": "1.00",
-                    "expected_cycle": [
-                        "2026-12-11"
-                    ]
-                },
-                {
-                    "id": "tr_KVWJyCSWcDbcQDPfKsnaJ",
-                    "created_at": "2026-12-12T00:25:11+00:00",
-                    "paid_at": null,
-                    "status": "pending",
-                    "amount": "1.00",
-                    "expected_cycle": [
-                        "2026-12-12"
-                    ]
-                },
-                {
-                    "id": "tr_CyNoHhD5QFvVwBtDtTqaJ",
-                    "created_at": "2026-12-13T00:25:03+00:00",
-                    "paid_at": null,
-                    "status": "pending",
-                    "amount": "1.00",
-                    "expected_cycle": [
-                        "2026-12-13"
-                    ]
-                },
-                {
-                    "id": "tr_X5mV6HGoa3QuFis5q4taJ",
-                    "created_at": "2026-12-14T00:28:34+00:00",
-                    "paid_at": null,
-                    "status": "pending",
-                    "amount": "1.00",
-                    "expected_cycle": [
-                        "2026-12-14"
-                    ]
-                },
-                {
-                    "id": "tr_sJoz3tcRZNB2vimgrdvaJ",
-                    "created_at": "2026-12-15T00:23:08+00:00",
-                    "paid_at": null,
-                    "status": "pending",
-                    "amount": "1.00",
-                    "expected_cycle": [
-                        "2026-12-15"
-                    ]
-                },
-                {
-                    "id": "tr_ivvrCG3CvbTTT3mvUEyaJ",
-                    "created_at": "2026-12-16T00:23:28+00:00",
-                    "paid_at": null,
-                    "status": "pending",
-                    "amount": "1.00",
-                    "expected_cycle": [
-                        "2026-12-16"
-                    ]
-                },
-                {
-                    "id": "tr_3AwVAnG4CKzVjAECqo2bJ",
-                    "created_at": "2026-12-17T00:21:14+00:00",
-                    "paid_at": null,
-                    "status": "pending",
-                    "amount": "1.00",
-                    "expected_cycle": [
-                        "2026-12-17"
-                    ]
-                },
-                {
-                    "id": "tr_nohsVK4cpKtiz7KBWQ5bJ",
-                    "created_at": "2026-12-18T00:22:02+00:00",
-                    "paid_at": null,
-                    "status": "pending",
-                    "amount": "1.00",
-                    "expected_cycle": [
-                        "2026-12-18"
-                    ]
-                }
-            ]
-        },
-        "mandate_last_valid_at": "2026-12-18T14:58:31+00:00"
-    },
     "retired_subscriptions": {
         "daily": {
             "interval": "1 day",
@@ -732,5 +644,150 @@
             "retired_at": "2026-12-09T23:25:11+00:00"
         }
     },
-    "mandate_last_valid_at": "2026-12-18T14:58:31+00:00"
+    "mandate_last_valid_at": "2026-12-19T14:05:06+00:00",
+    "previous_daily_worlds": [
+        {
+            "created_at": "2026-12-09T23:25:11+00:00",
+            "customer_id": "cst_DRitzmAs2P",
+            "mandate_id": "mdt_Bk3s8phF4m",
+            "subscription": {
+                "interval": "1 day",
+                "amount": "1.00",
+                "start": "2026-12-10",
+                "times": 10,
+                "id": "sub_WkMnEisqEs",
+                "status": "canceled",
+                "next_payment_date": null,
+                "canceled_at": "2026-12-19T00:17:55+00:00",
+                "payments": [
+                    {
+                        "id": "tr_HaZFpTzBZwytYAzwKihaJ",
+                        "created_at": "2026-12-10T00:36:38+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-10"
+                        ]
+                    },
+                    {
+                        "id": "tr_iaR4PrZBjGQ5S6X6KJkaJ",
+                        "created_at": "2026-12-11T00:30:47+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-11"
+                        ]
+                    },
+                    {
+                        "id": "tr_KVWJyCSWcDbcQDPfKsnaJ",
+                        "created_at": "2026-12-12T00:25:11+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-12"
+                        ]
+                    },
+                    {
+                        "id": "tr_CyNoHhD5QFvVwBtDtTqaJ",
+                        "created_at": "2026-12-13T00:25:03+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-13"
+                        ]
+                    },
+                    {
+                        "id": "tr_X5mV6HGoa3QuFis5q4taJ",
+                        "created_at": "2026-12-14T00:28:34+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-14"
+                        ]
+                    },
+                    {
+                        "id": "tr_sJoz3tcRZNB2vimgrdvaJ",
+                        "created_at": "2026-12-15T00:23:08+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-15"
+                        ]
+                    },
+                    {
+                        "id": "tr_ivvrCG3CvbTTT3mvUEyaJ",
+                        "created_at": "2026-12-16T00:23:28+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-16"
+                        ]
+                    },
+                    {
+                        "id": "tr_3AwVAnG4CKzVjAECqo2bJ",
+                        "created_at": "2026-12-17T00:21:14+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-17"
+                        ]
+                    },
+                    {
+                        "id": "tr_nohsVK4cpKtiz7KBWQ5bJ",
+                        "created_at": "2026-12-18T00:22:02+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-18"
+                        ]
+                    },
+                    {
+                        "id": "tr_73tfmNCJtYAwKG9Wfy7bJ",
+                        "created_at": "2026-12-19T00:17:55+00:00",
+                        "paid_at": null,
+                        "status": "pending",
+                        "amount": "1.00",
+                        "expected_cycle": [
+                            "2026-12-19"
+                        ]
+                    }
+                ],
+                "ended": "canceled at its last charge"
+            },
+            "mandate_last_valid_at": "2026-12-18T14:58:31+00:00",
+            "ended_seen_at": "2026-12-19T14:05:06+00:00",
+            "mandate_after_end": [
+                {
+                    "at": "2026-12-19T14:05:06+00:00",
+                    "status": null,
+                    "http": 410
+                }
+            ],
+            "outcome": "mandate gone (410) after the subscription ended (canceled at its last charge)",
+            "replaced_at": "2026-12-19T14:05:06+00:00"
+        }
+    ],
+    "daily_world": {
+        "created_at": "2026-12-19T14:05:10+00:00",
+        "customer_id": "cst_Zsh6GNEnBK",
+        "mandate_id": "mdt_BrmutnSCQY",
+        "subscription": {
+            "interval": "1 day",
+            "amount": "1.00",
+            "start": "2026-12-20",
+            "times": 10,
+            "id": "sub_SY9hnbVk9C",
+            "status": "active",
+            "next_payment_date": "2026-12-20"
+        }
+    }
 }
