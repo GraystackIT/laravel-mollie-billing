@@ -577,7 +577,7 @@
             "done": true
         }
     },
-    "jobs_ran_on": "2026-12-20",
+    "jobs_ran_on": "2026-12-21",
     "jobs_runs": [
         "2026-11-26T20:52:03+00:00",
         "2026-11-27T08:15:47+00:00",
@@ -600,7 +600,8 @@
         "2026-12-17T15:02:14+00:00",
         "2026-12-18T14:58:27+00:00",
         "2026-12-19T14:05:01+00:00",
-        "2026-12-20T14:27:44+00:00"
+        "2026-12-20T14:27:44+00:00",
+        "2026-12-21T17:52:15+00:00"
     ],
     "events": [
         {
@@ -962,9 +963,20 @@
             "problems": [],
             "warnings": [],
             "log": []
+        },
+        {
+            "at": "2026-12-21T17:52:40+00:00",
+            "created_world": false,
+            "jobs_ran": true,
+            "observations": [
+                "Retry probes started (503x3, 500always); read after 30 h"
+            ],
+            "problems": [],
+            "warnings": [],
+            "log": []
         }
     ],
-    "last_checked_at": "2026-12-20T14:27:51+00:00",
+    "last_checked_at": "2026-12-21T17:52:40+00:00",
     "last_problems": [],
     "receiver": {
         "webhooks": {
@@ -1156,6 +1168,25 @@
                         "attempts_after_first_ok": 0
                     }
                 }
+            },
+            {
+                "created_at": "2026-12-21T17:52:17+00:00",
+                "tag": "20261221T175217",
+                "probes": {
+                    "503x3": {
+                        "payment_id": "tr_pUFyepBYC9srhRuct4FbJ",
+                        "path": "/probe/503/3/20261221T175217-503x3",
+                        "created_at": "2026-12-21T17:52:17+00:00",
+                        "paid_at": "2026-12-21T17:52:32+00:00"
+                    },
+                    "500always": {
+                        "payment_id": "tr_7wMhnZnqbX4MdFJEv4FbJ",
+                        "path": "/probe/500/always/20261221T175217-500always",
+                        "created_at": "2026-12-21T17:52:34+00:00",
+                        "paid_at": "2026-12-21T17:52:38+00:00"
+                    }
+                },
+                "completed_at": null
             }
         ],
         "baseline": {
