@@ -1201,6 +1201,25 @@ class InvoiceService
         }
     }
 
+    /**
+     * The bytes of the invoice's PDF, regenerated first where it is missing ({@see ensureStoredPdf()}).
+     *
+     * For a host that files the document elsewhere (its own document store) and must not reach
+     * into the package's disk itself. Null when the PDF is neither stored nor can be rebuilt.
+     */
+    public function storedPdfContents(BillingInvoice $invoice): ?string
+    {
+        $stored = $this->ensureStoredPdf($invoice);
+
+        if ($stored === null) {
+            return null;
+        }
+
+        $contents = Storage::disk($stored->pdf_disk)->get($stored->pdf_path);
+
+        return is_string($contents) && $contents !== '' ? $contents : null;
+    }
+
     /** Whether the invoice's PDF is on its disk right now — what ensureStoredPdf() would not have to regenerate. */
     public function hasStoredPdf(BillingInvoice $invoice): bool
     {

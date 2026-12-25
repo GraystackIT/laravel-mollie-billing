@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **`InvoiceService::storedPdfContents()`** hands out the bytes of an invoice's PDF, regenerated
+  first where it is missing, for a host that files the document in its own store and must not
+  reach into the package's disk itself. Null when the PDF can neither be found nor rebuilt.
+
 ## [1.2.0] - 2026-12-08
 
 ### Added

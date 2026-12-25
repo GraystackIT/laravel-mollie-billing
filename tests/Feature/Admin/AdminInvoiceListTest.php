@@ -832,6 +832,19 @@ it('builds the archive from the invoices selected when the export was asked for'
     expect(array_keys($entries))->toBe(['re-1.pdf', 're-2.pdf']);
 });
 
+it('hands out the bytes of a stored PDF, regenerating a missing one, and null for one it cannot build', function (): void {
+    $service = invoiceListRegeneratingService(failing: ['RE-BROKEN']);
+
+    $b = invoiceListBillable('Acme', 'acme@example.com');
+    $stored = invoiceListInvoice($b, '2026-10-01 10:00:00', 'RE-STORED');
+    $missing = invoiceListInvoice($b, '2026-10-02 10:00:00', 'RE-MISSING', withPdf: false);
+    $broken = invoiceListInvoice($b, '2026-10-03 10:00:00', 'RE-BROKEN', withPdf: false);
+
+    expect($service->storedPdfContents($stored))->toBe(Storage::disk('local')->get($stored->pdf_path))
+        ->and($service->storedPdfContents($missing))->toBe('%PDF-1.4 regenerated RE-MISSING')
+        ->and($service->storedPdfContents($broken))->toBeNull();
+});
+
 it('regenerates a PDF whose disk is no longer configured instead of failing on it', function (): void {
     invoiceListRegeneratingService();
 
