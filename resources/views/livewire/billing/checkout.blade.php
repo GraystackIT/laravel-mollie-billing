@@ -754,7 +754,14 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
     public function plans(): array
     {
         $catalog = app(SubscriptionCatalogInterface::class);
-        $allAddons = $catalog->allAddons();
+        // Only what is sold in the customer's country: the plan cards, the addon step and the
+        // validation on submit all read this list. The country is looked up only for a
+        // restricted addon — on a locked checkout it is a query.
+        $allAddons = array_filter(
+            $catalog->allAddons(),
+            fn (string $addonCode): bool => \GraystackIT\MollieBilling\Support\AddonCountries::of($catalog, $addonCode) === []
+                || \GraystackIT\MollieBilling\Support\AddonCountries::sells($catalog, $addonCode, $this->taxCountry()),
+        );
         $plans = [];
 
         foreach ($catalog->visiblePlans() as $code) {
@@ -1539,6 +1546,14 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
     {
         if (filled($this->vat_number)) {
             $this->validateVatNumberLive($vat);
+        }
+
+        // An addon ticked before may not be sold in the new country.
+        $ticked = $this->addon_codes;
+        $this->dropAddonsNotSoldInSelection();
+
+        if ($this->addon_codes !== $ticked) {
+            $this->refreshCouponAfterSelectionChange();
         }
     }
 

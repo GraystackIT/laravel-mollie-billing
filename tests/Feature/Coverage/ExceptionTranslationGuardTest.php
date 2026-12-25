@@ -26,6 +26,7 @@ it('makes every exception a screen can show translatable', function (string $cla
     'AccessGrantRequiresActiveSubscriptionException',
     'ActivationInFlightException',
     'AddonNotAllowedException',
+    'AddonNotSoldInCountryException',
     'BillingCountryRequiredException',
     'CouponNotStackableException',
     'DowngradeRequiresMandateException',

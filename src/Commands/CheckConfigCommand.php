@@ -1262,6 +1262,8 @@ class CheckConfigCommand extends Command
                 }
             }
 
+            $this->validateAddonCountries($scope, $where, $addon['countries'] ?? null);
+
             $intervals = (array) ($addon['intervals'] ?? []);
             if ($intervals === []) {
                 $this->addError($scope, "{$where}.intervals must define at least one of: monthly, yearly.");
@@ -1297,6 +1299,34 @@ class CheckConfigCommand extends Command
             }
 
             $this->warnAboutLopsidedAddonSeatPricing($scope, $where, $addon, $intervals);
+        }
+    }
+
+    /**
+     * The countries an addon is sold in: a list of ISO codes, missing or empty for "all".
+     *
+     * A malformed entry matches no country, so the addon would silently not be sold there.
+     */
+    private function validateAddonCountries(string $scope, string $where, mixed $countries): void
+    {
+        if ($countries === null) {
+            return;
+        }
+
+        if (! is_array($countries)) {
+            $this->addError($scope, "{$where}.countries must be a list of uppercase ISO-3166-1 alpha-2 codes (empty = sold everywhere).");
+
+            return;
+        }
+
+        $billable = CountryResolver::resolve();
+
+        foreach ($countries as $iso) {
+            if (! is_string($iso) || ! preg_match('/^[A-Z]{2}$/', $iso)) {
+                $this->addError($scope, "{$where}.countries entries must be uppercase ISO-3166-1 alpha-2 codes; got [".var_export($iso, true).'].');
+            } elseif (! isset($billable[CountryResolver::isoFromVatPrefix($iso)])) {
+                $this->addWarning($scope, "{$where}.countries lists [{$iso}], which the checkout does not offer as a billing country — nobody there can book the addon.");
+            }
         }
     }
 

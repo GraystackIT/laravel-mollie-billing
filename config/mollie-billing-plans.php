@@ -112,6 +112,10 @@ return [
         ],
     ],
 
+    // An addon with `countries` is sold only to customers whose billing country is listed
+    // (ISO 3166-1 alpha-2); missing or empty = everywhere. One already held stays.
+    // 'addons' => ['fiscal-signature' => ['countries' => ['AT'], …]],
+
     // Quantifiable addons and capacities. An addon with `quantity` can be booked any
     // number of times (min..max; null = no limit) and moved up or down later — the
     // difference is prorated like any addon change. `grants_capacity` says what ONE unit

@@ -11,6 +11,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`InvoiceService::storedPdfContents()`** hands out the bytes of an invoice's PDF, regenerated
   first where it is missing, for a host that files the document in its own store and must not
   reach into the package's disk itself. Null when the PDF can neither be found nor rebuilt.
+- **Addons sold in certain countries only.** `countries` on an addon (`['AT', 'DE']`, ISO 3166-1
+  alpha-2) limits where it is booked, judged by the customer's `billing_country`; missing or empty
+  sells it everywhere, as before. Elsewhere it is not listed in the checkout and on the portal's
+  addons page, and every path that books an addon — checkout, change, scheduled change, preview,
+  extras on a gifted plan — refuses it with `AddonNotSoldInCountryException`. An addon already held
+  stays, is renewed and can be reduced or switched off, but not expanded or booked again.
+- `AddonCountryCatalogInterface` — a separate interface, so a catalog of your own keeps compiling;
+  without it every addon is sold everywhere. `billing:check-config` validates the codes and warns
+  about a country the checkout does not offer.
+
+### Upgrade notes
+
+- No migration and no breaking API change. Published translations lack two new keys:
+  `billing::exceptions.addon_not_sold_in_country` and `billing::exceptions.addon_country_unknown`.
+- A coupon that grants an addon is the operator's decision and is not checked against `countries`.
 
 ## [1.2.0] - 2026-12-08
 

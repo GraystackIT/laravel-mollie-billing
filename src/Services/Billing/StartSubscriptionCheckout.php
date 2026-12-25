@@ -58,6 +58,7 @@ class StartSubscriptionCheckout
      * @throws \RuntimeException if the billable already has an accessible subscription
      * @throws HiddenPlanNotSelectableException if the requested plan is hidden
      * @throws IntervalNotOfferedException if the plan or an addon is not sold in the requested interval
+     * @throws \GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException if an addon is not sold in the billing country
      */
     public function handle(Billable $billable, array $request): array
     {
@@ -120,6 +121,10 @@ class StartSubscriptionCheckout
 
             if (! $this->catalog->addonOffersInterval((string) $addonCode, (string) $request['interval'])) {
                 throw new IntervalNotOfferedException((string) $addonCode, (string) $request['interval'], 'addon');
+            }
+
+            if (! \GraystackIT\MollieBilling\Support\AddonCountries::sells($this->catalog, (string) $addonCode, $billable->getBillingCountry())) {
+                throw new \GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException((string) $addonCode, $billable->getBillingCountry(), $this->catalog->addonName((string) $addonCode));
             }
 
             // The quantity the checkout books — 1 unless it names another. Judged here,

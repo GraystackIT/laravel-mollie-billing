@@ -264,6 +264,7 @@ class ScheduleSubscriptionChange
 
             if ($addonPayload !== null) {
                 AddonQuantities::assertSellable($this->catalog, $addonPayload, $heldAddons);
+                \GraystackIT\MollieBilling\Support\AddonCountries::assertSold($this->catalog, $addonPayload, $heldAddons, $billable->getBillingCountry());
             }
 
             // The same refusal the immediate path makes: seats or a paid addon are not
@@ -1175,6 +1176,7 @@ class ScheduleSubscriptionChange
             $e instanceof HiddenPlanNotSelectableException,
             $e instanceof IntervalNotOfferedException,
             $e instanceof \GraystackIT\MollieBilling\Exceptions\AddonNotAllowedException,
+            $e instanceof \GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException,
             $e instanceof \GraystackIT\MollieBilling\Exceptions\SeatCountExceedsMaximumException,
             $e instanceof \GraystackIT\MollieBilling\Exceptions\LocalSubscriptionDoesNotSupportPaidExtrasException,
             $e instanceof \GraystackIT\MollieBilling\Exceptions\DowngradeRequiresMandateException => 'not_available',

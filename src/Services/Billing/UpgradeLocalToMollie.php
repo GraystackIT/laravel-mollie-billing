@@ -79,11 +79,9 @@ class UpgradeLocalToMollie
         $orderedAddons = AddonQuantities::withQuantities((array) ($request['addon_codes'] ?? []), $request['addon_quantities'] ?? null);
         // A quantity kept as held is not judged again — a narrowed range must not lock a
         // free-plan customer out of upgrading.
-        AddonQuantities::assertSellable(
-            $this->catalog,
-            $orderedAddons,
-            AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes()),
-        );
+        $heldAddons = AddonQuantities::resolve($billable, $billable->getActiveBillingAddonCodes());
+        AddonQuantities::assertSellable($this->catalog, $orderedAddons, $heldAddons);
+        \GraystackIT\MollieBilling\Support\AddonCountries::assertSold($this->catalog, $orderedAddons, $heldAddons, $billable->getBillingCountry());
 
         $amountGross = (int) $request['amount_gross'];
         $urlParams = MollieBilling::resolveUrlParameters($billable);
@@ -224,6 +222,7 @@ class UpgradeLocalToMollie
         $addonCodes = AddonQuantities::resolve($billable, $addonCodes);
 
         AddonQuantities::assertSellable($this->catalog, $addonCodes, $grantedAddons);
+        \GraystackIT\MollieBilling\Support\AddonCountries::assertSold($this->catalog, $addonCodes, $grantedAddons, $billable->getBillingCountry());
 
         // Every addon the purchase adds or raises: more units of a granted addon are a sale
         // like a new one, and the interval has to sell it. Kept quantities stay exempt.

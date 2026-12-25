@@ -554,6 +554,29 @@ Bookable add-ons that unlock additional features and/or cost.
 | `intervals.{monthly,yearly}.price_net` | Net **base** price in cents per interval. Required on every interval the addon defines; `0` is valid. |
 | `intervals.{monthly,yearly}.seat_price_net` *(optional)* | Net price in cents **per seat**, charged on top of `price_net`. Omit it (or set `null`) and the addon is priced exactly as before. |
 | `included_seats` *(optional, default `0`)* | Seats the addon's per-seat price does not charge for. |
+| `countries` *(optional)* | ISO 3166-1 alpha-2 codes of the countries the addon is sold in. Missing or empty = everywhere. See below. |
+
+#### Addons sold in certain countries only
+
+```php
+'fiscal-signature' => [
+    'name'      => 'Fiscal signature',
+    'countries' => ['AT'],
+    'intervals' => ['monthly' => ['price_net' => 900]],
+],
+```
+
+- The customer's `billing_country` decides. A customer without one is not sold a restricted
+  addon until the address is complete.
+- Elsewhere the addon is not listed in the checkout and on the addons page; in the checkout the
+  list follows the country as it is chosen. Every service that books an addon refuses it with
+  `AddonNotSoldInCountryException`.
+- Only what is booked is judged. An addon a customer holds stays and is renewed when they move or
+  the list is narrowed; they can reduce it or switch it off, not book more units or book it again.
+- A coupon that grants an addon, and a grant an admin issues, are the operator's decision and are
+  not checked.
+- A catalog of your own implements `AddonCountryCatalogInterface`; without it every addon is sold
+  everywhere.
 
 #### Per-seat addon pricing
 
@@ -715,6 +738,7 @@ It reports two classes of issues:
   - Plan `allowed_addons` referencing undefined addons
   - Plan `tier` missing or non-integer; `included_seats` invalid; `trial_days` set at plan root (must move into `intervals.{interval}.trial_days`)
   - Interval `base_price_net` / `seat_price_net` missing or negative
+  - Addon `countries` that is not a list of uppercase ISO-3166-1 alpha-2 codes
   - Addon interval `price_net` missing (also next to a `seat_price_net`), addon `seat_price_net` negative or not an integer, addon `included_seats` negative
   - Plan / addon defining an unknown interval (only `monthly` and `yearly` are recognised)
   - Product `group` referencing an undefined product group
@@ -734,6 +758,7 @@ It reports two classes of issues:
   - `usage_overage_prices` defines a type without a matching `included_usages` entry — quota defaults to 0
   - A usage type hidden with `usage_types.<type>.visible => false` has an overage price (not `false` / `null`) in some plan or interval — the customer pays for something the plan card does not show
   - Addon with empty `feature_keys` (unlocks no features)
+  - Addon `countries` naming a country the checkout does not offer as a billing country
   - Product `usage_type` not declared in any plan's `included_usages` / `usage_overage_prices`
   - Product declaring `usage_type` without `quantity` (or vice versa)
   - Features defined but never referenced by any plan or addon

@@ -229,6 +229,13 @@ class PreviewService
             $errors[] = ['type' => 'addon_quantity_out_of_range', 'message' => \GraystackIT\MollieBilling\Support\ExceptionMessage::for($e)];
         }
 
+        // The same for an addon that is not sold in the customer's country.
+        try {
+            \GraystackIT\MollieBilling\Support\AddonCountries::assertSold($this->catalog, self::activeQuantities($newAddons), AddonQuantities::resolve(null, $currentAddons), $billable->getBillingCountry());
+        } catch (\GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException $e) {
+            $errors[] = ['type' => 'addon_not_sold_in_country', 'message' => \GraystackIT\MollieBilling\Support\ExceptionMessage::for($e)];
+        }
+
         // Adding seats or a paid addon while past due is refused by the validator; the
         // preview says so as a blocking error instead of quoting "0.00 due now".
         try {

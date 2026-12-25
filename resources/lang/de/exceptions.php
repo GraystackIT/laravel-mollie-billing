@@ -20,6 +20,8 @@ return [
     'hidden_plan_not_selectable' => 'Der Tarif :plan kann nicht gewählt werden.',
     'interval_not_offered' => ':code wird mit diesem Abrechnungsintervall (:interval) nicht angeboten.',
     'addon_not_allowed' => 'Das Add-on :addon ist im Tarif :plan nicht verfügbar.',
+    'addon_not_sold_in_country' => 'Das Add-on :addon ist in :country nicht verfügbar.',
+    'addon_country_unknown' => 'Das Add-on :addon ist nur in bestimmten Ländern verfügbar. Bitte zuerst die Rechnungsadresse ergänzen.',
     'addon_quantity_out_of_range' => 'Das Add-on :addon kann zwischen :min und :max Mal gebucht werden.',
     'addon_quantity_below_min' => 'Das Add-on :addon muss mindestens :min Mal gebucht werden.',
     'local_cannot_purchase_products' => 'Mit einem kostenlosen Tarif können keine Produkte gekauft werden. Zuerst auf einen kostenpflichtigen Tarif wechseln.',

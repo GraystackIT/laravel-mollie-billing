@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace GraystackIT\MollieBilling\Support;
 
+use GraystackIT\MollieBilling\Contracts\AddonCountryCatalogInterface;
 use GraystackIT\MollieBilling\Contracts\AddonQuantityCatalogInterface;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 
-class ConfigSubscriptionCatalog implements AddonQuantityCatalogInterface, SubscriptionCatalogInterface
+class ConfigSubscriptionCatalog implements AddonCountryCatalogInterface, AddonQuantityCatalogInterface, SubscriptionCatalogInterface
 {
     public function __construct(private readonly string $configKey = 'mollie-billing-plans')
     {
@@ -38,6 +39,16 @@ class ConfigSubscriptionCatalog implements AddonQuantityCatalogInterface, Subscr
     public function planAllowsAddon(string $planCode, string $addonCode): bool
     {
         return in_array($addonCode, $this->plan($planCode)['allowed_addons'] ?? [], true);
+    }
+
+    public function addonCountries(string $addonCode): array
+    {
+        // Entries are not filtered: a malformed one matches no country, dropping it could
+        // empty the list — and an empty list means "sold everywhere".
+        return array_values(array_map(
+            static fn (mixed $country): string => is_string($country) ? strtoupper(trim($country)) : '',
+            (array) ($this->addon($addonCode)['countries'] ?? []),
+        ));
     }
 
     public function planOffersInterval(string $planCode, string $interval): bool

@@ -1771,6 +1771,10 @@ new class extends Component {
                             <flux:callout variant="danger" icon="exclamation-triangle" dusk="change-refused-addon-quantity">
                                 {{ $error['message'] ?? '' }}
                             </flux:callout>
+                        @elseif (($error['type'] ?? '') === 'addon_not_sold_in_country')
+                            <flux:callout variant="danger" icon="exclamation-triangle" dusk="change-refused-addon-country">
+                                {{ $error['message'] ?? '' }}
+                            </flux:callout>
                         @elseif (($error['type'] ?? '') === 'subscription_ended')
                             <flux:callout variant="danger" icon="exclamation-triangle" dusk="change-refused-subscription-ended">
                                 {{ __('billing::portal.error_subscription_ended') }}

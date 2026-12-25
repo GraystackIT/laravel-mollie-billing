@@ -8,6 +8,7 @@ use GraystackIT\MollieBilling\Contracts\Billable;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 use GraystackIT\MollieBilling\Enums\SubscriptionSource;
 use GraystackIT\MollieBilling\Exceptions\AddonNotAllowedException;
+use GraystackIT\MollieBilling\Support\AddonCountries;
 use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Exceptions\DowngradeRequiresMandateException;
 use GraystackIT\MollieBilling\Exceptions\HiddenPlanNotSelectableException;
@@ -539,6 +540,10 @@ class ValidateSubscriptionChange
         // narrowed while its charge was settling must not keep the money and drop the change.
         if (! $context->isPendingReapply) {
             $this->validateAddonQuantities($context);
+
+            // Whatever else changes: an addon added, or booked in more units, has to be sold
+            // where the customer is. One that is held stays, also after a move.
+            AddonCountries::assertSold($this->catalog, $context->newQuantities(), $context->currentQuantities(), $billable->getBillingCountry());
         }
 
         // Same zero-price trap as the plan itself (see validateTargetIsSold): an addon

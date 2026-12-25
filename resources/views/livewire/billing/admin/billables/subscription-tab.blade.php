@@ -368,12 +368,19 @@ new class extends Component {
                 continue;
             }
 
+            // Not sold where the billable is: only what it holds is left to lower or remove.
+            $held = $b->getBillingAddonQuantity($code);
+            $sold = \GraystackIT\MollieBilling\Support\AddonCountries::sells($catalog, $code, $b->getBillingCountry());
+            if (! $sold && $held === 0) {
+                continue;
+            }
+
             $out[] = [
                 'code' => $code,
                 'name' => $catalog->addonName($code) ?? $code,
-                'held' => $b->getBillingAddonQuantity($code),
+                'held' => $held,
                 'min' => \GraystackIT\MollieBilling\Support\AddonQuantities::min($catalog, $code),
-                'max' => \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalog, $code),
+                'max' => $sold ? \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalog, $code) : $held,
             ];
         }
 

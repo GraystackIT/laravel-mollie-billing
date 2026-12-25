@@ -7446,3 +7446,27 @@ times on top, and moved later. Decisions:
 - **The checkout draft does not cap a quantity**; the checkout clamps to the catalog's range
   on restore.
 
+## Addons sold in certain countries only (25 December 2026)
+
+A fiscal signature or a national register makes sense in one country. `countries` on an addon
+limits where it is booked. Decisions:
+
+- **`billing_country` decides, not the tax country or the IP.** The rule is about where the
+  customer is established; the checkout uses the country it prices from (`taxCountry()`), which
+  is the persisted one while the address is locked.
+- **Missing or empty means everywhere; a malformed entry matches nothing.** Entries are not
+  filtered out: dropping a bad one could empty the list and open the addon to everybody.
+- **An unknown country is not sold a restricted addon.** The refusal asks for the address.
+- **Only what a change adds or raises is judged** (`AddonQuantities::expanded()`), whatever else
+  the change does. A held addon was sold under the rules of its time: it survives a plan
+  change, a move and a narrowed list. More units are a sale like a new addon.
+- **Refused, never silently dropped**, unlike an addon the target plan does not allow: it was
+  asked for by name. On the Phase-2 re-check of a paid change it is not judged again, like the
+  quantity range: that would keep the money and drop the change. A scheduled change is judged
+  when it is scheduled and again when it is due; a customer who moved in between is told.
+- **Not listed instead of shown as locked.** "Not available on your plan" tells the customer what
+  to do; for a country there is nothing to do. A held one stays listed so it can be switched off.
+- **Coupons and admin grants are not judged.** Giving an addon away is the operator's decision.
+- **A separate `AddonCountryCatalogInterface`**, for the reason `AddonQuantityCatalogInterface`
+  is one: an app's own catalog keeps compiling.
+

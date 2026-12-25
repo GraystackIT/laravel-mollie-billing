@@ -276,11 +276,24 @@ new class extends Component {
         return $held > 0 ? $held : \GraystackIT\MollieBilling\Support\AddonQuantities::min(app(SubscriptionCatalogInterface::class), $addonCode);
     }
 
+    /** The most units the customer can choose; what they hold where the addon is no longer sold to them. */
+    private function maxQuantity(?Billable $billable, string $addonCode): ?int
+    {
+        $catalog = app(SubscriptionCatalogInterface::class);
+        $held = $this->heldQuantity($billable, $addonCode);
+
+        if ($held > 0 && ! \GraystackIT\MollieBilling\Support\AddonCountries::sells($catalog, $addonCode, $billable?->getBillingCountry())) {
+            return $held;
+        }
+
+        return \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalog, $addonCode);
+    }
+
     private function clampQuantity(string $addonCode, int $quantity): int
     {
         $catalog = app(SubscriptionCatalogInterface::class);
         $min = \GraystackIT\MollieBilling\Support\AddonQuantities::min($catalog, $addonCode);
-        $max = \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalog, $addonCode);
+        $max = $this->maxQuantity($this->readableBillable(), $addonCode);
 
         return max($min, $max === null ? $quantity : min($max, $quantity));
     }
@@ -368,7 +381,7 @@ new class extends Component {
             $this->pendingQuantity = $quantity;
             $this->polling = true;
             unset($this->quantities[$addonCode]);
-        } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException|\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException|\GraystackIT\MollieBilling\Exceptions\AddonQuantityOutOfRangeException $e) {
+        } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException|\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException|\GraystackIT\MollieBilling\Exceptions\AddonQuantityOutOfRangeException|\GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException $e) {
             $this->toast(\GraystackIT\MollieBilling\Support\ExceptionMessage::for($e), 'danger');
         } catch (\Throwable $e) {
             report($e);
@@ -395,6 +408,14 @@ new class extends Component {
 
         if ($planCode === null || ! $catalog->planAllowsAddon($planCode, $addonCode)) {
             $this->toast(__('billing::portal.flash.error'), 'danger');
+
+            return;
+        }
+
+        if (! \GraystackIT\MollieBilling\Support\AddonCountries::sells($catalog, $addonCode, $billable->getBillingCountry())) {
+            $this->toast(\GraystackIT\MollieBilling\Support\ExceptionMessage::for(
+                new \GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException($addonCode, $billable->getBillingCountry(), $catalog->addonName($addonCode)),
+            ), 'danger');
 
             return;
         }
@@ -452,7 +473,7 @@ new class extends Component {
                 $this->couponErrors[$addonCode],
                 $this->couponDiscounts[$addonCode],
             );
-        } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException|\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException $e) {
+        } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException|\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException|\GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException $e) {
             // Not an error to report: the customer is told what to do first.
             $this->toast(\GraystackIT\MollieBilling\Support\ExceptionMessage::for($e), 'danger');
         } catch (\Throwable $e) {
@@ -477,7 +498,7 @@ new class extends Component {
             $this->showPendingOtherOrder($e);
 
             return;
-        } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException|\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException|\GraystackIT\MollieBilling\Exceptions\AddonQuantityOutOfRangeException $e) {
+        } catch (\GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException|\GraystackIT\MollieBilling\Exceptions\SubscriptionEndedChangeNotAllowedException|\GraystackIT\MollieBilling\Exceptions\AddonQuantityOutOfRangeException|\GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException $e) {
             // Not an error to report: the customer is told what to do first.
             $this->toast(\GraystackIT\MollieBilling\Support\ExceptionMessage::for($e), 'danger');
 
@@ -646,6 +667,13 @@ new class extends Component {
 
         $addons = [];
         foreach ($catalog->allAddons() as $code) {
+            // Not sold where this customer is: not shown at all, as in the checkout — unlike an
+            // addon of another plan there is nothing they could do to get it. One they hold
+            // stays on the page, it is running and can be switched off.
+            if (! in_array($code, $activeAddons, true) && ! \GraystackIT\MollieBilling\Support\AddonCountries::sells($catalog, $code, $billable?->getBillingCountry())) {
+                continue;
+            }
+
             $allowed = $planCode ? $catalog->planAllowsAddon($planCode, $code) : false;
             $netPrice = $catalog->addonPriceNet($code, $interval);
 
@@ -704,7 +732,7 @@ new class extends Component {
                 'heldQuantity' => $heldQuantity,
                 'chosenQuantity' => $chosenQuantity,
                 'minQuantity' => \GraystackIT\MollieBilling\Support\AddonQuantities::min($catalog, $code),
-                'maxQuantity' => \GraystackIT\MollieBilling\Support\AddonQuantities::max($catalog, $code),
+                'maxQuantity' => $this->maxQuantity($billable, $code),
                 'grants' => $grants,
                 // What the chosen quantity moves now: charged up, credited down.
                 'quantityDueNowGross' => $quantifiable && $isActive
