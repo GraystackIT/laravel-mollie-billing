@@ -29,14 +29,14 @@
             "now": {
                 "status": "active",
                 "plan": "canary_pro",
-                "period_starts_at": "2026-11-27T00:24:52+00:00",
-                "next_billing_date": "2026-12-27T00:24:52+00:00",
+                "period_starts_at": "2026-12-27T00:16:02+00:00",
+                "next_billing_date": "2027-01-27T00:16:02+00:00",
                 "ends_at": null,
                 "wallets": {
                     "tokens": 200,
-                    "credits": 80
+                    "credits": 130
                 },
-                "invoices": 1
+                "invoices": 2
             }
         },
         "overage": {
@@ -66,14 +66,14 @@
             "now": {
                 "status": "active",
                 "plan": "canary_pro",
-                "period_starts_at": "2026-11-27T00:24:52+00:00",
-                "next_billing_date": "2026-12-27T00:24:52+00:00",
+                "period_starts_at": "2026-12-27T00:16:03+00:00",
+                "next_billing_date": "2027-01-27T00:16:03+00:00",
                 "ends_at": null,
                 "wallets": {
                     "tokens": 200,
-                    "credits": 100
+                    "credits": 150
                 },
-                "invoices": 3
+                "invoices": 4
             }
         },
         "scheduled_change": {
@@ -102,14 +102,14 @@
             "now": {
                 "status": "active",
                 "plan": "canary_basic",
-                "period_starts_at": "2026-11-27T00:24:53+00:00",
-                "next_billing_date": "2026-12-27T00:24:53+00:00",
+                "period_starts_at": "2026-12-27T00:16:03+00:00",
+                "next_billing_date": "2027-01-27T00:16:03+00:00",
                 "ends_at": null,
                 "wallets": {
                     "tokens": 100,
-                    "credits": 100
+                    "credits": 150
                 },
-                "invoices": 1
+                "invoices": 2
             }
         },
         "recurring_coupon": {
@@ -139,14 +139,14 @@
             "now": {
                 "status": "active",
                 "plan": "canary_pro",
-                "period_starts_at": "2026-11-27T00:24:53+00:00",
-                "next_billing_date": "2026-12-27T00:24:53+00:00",
+                "period_starts_at": "2026-12-27T00:16:03+00:00",
+                "next_billing_date": "2027-01-27T00:16:03+00:00",
                 "ends_at": null,
                 "wallets": {
                     "tokens": 200,
-                    "credits": 100
+                    "credits": 150
                 },
-                "invoices": 1
+                "invoices": 2
             }
         },
         "cancel_at_period_end": {
@@ -575,9 +575,262 @@
             "replayed_at": "2026-11-27T08:15:43+00:00",
             "redelivery_http": 200,
             "done": true
+        },
+        "tr_3cQsPZZnYh86bdy4AhUbJ": {
+            "scenario": "renewal",
+            "kind": "renewal",
+            "subscription_id": "sub_yTvneFcB5r",
+            "created_at": "2026-12-27T00:16:02+00:00",
+            "amount": "24.00",
+            "method": "directdebit",
+            "first_seen_at": "2026-12-27T15:17:18+00:00",
+            "pending_replay": {
+                "status": "pending",
+                "http": 200,
+                "source": "synthetic"
+            },
+            "settle_started_at": "2026-12-27T15:17:19+00:00",
+            "settled_to": "paid",
+            "settled_at": "2026-12-27T15:17:32+00:00",
+            "status": "paid",
+            "paid_at": "2026-12-27T15:17:28+00:00",
+            "failed_at": null,
+            "wallets_before": {
+                "tokens": 200,
+                "credits": 80
+            },
+            "subscription_status_before": "active",
+            "http": 200,
+            "wallets_after": {
+                "tokens": 200,
+                "credits": 130
+            },
+            "subscription_status_after": "active",
+            "plan_after": "canary_pro",
+            "invoices": [
+                {
+                    "id": 7,
+                    "serial": "IN-26000007",
+                    "kind": "subscription",
+                    "gross": 2400,
+                    "net": 2000,
+                    "period_start": "2026-12-27T00:16:02+00:00",
+                    "period_end": "2027-01-27T00:16:02+00:00",
+                    "lines": [
+                        {
+                            "kind": "plan",
+                            "amount_net": 2000,
+                            "quantity": 1
+                        }
+                    ]
+                }
+            ],
+            "replayed_at": "2026-12-27T15:17:34+00:00",
+            "redelivery_http": 200,
+            "done": true,
+            "late_deliveries": [
+                {
+                    "delivery": 53,
+                    "received_at": "2026-12-27T15:17:29.309Z",
+                    "status": "paid",
+                    "http": 200,
+                    "changed": false
+                }
+            ]
+        },
+        "tr_nrBVby3eWbHWpwc6AhUbJ": {
+            "scenario": "overage",
+            "kind": "renewal",
+            "subscription_id": "sub_TGHgeTdUug",
+            "created_at": "2026-12-27T00:16:03+00:00",
+            "amount": "24.00",
+            "method": "directdebit",
+            "first_seen_at": "2026-12-27T15:17:35+00:00",
+            "pending_replay": {
+                "status": "pending",
+                "http": 200,
+                "source": "synthetic"
+            },
+            "settle_started_at": "2026-12-27T15:17:36+00:00",
+            "settled_to": "paid",
+            "settled_at": "2026-12-27T15:17:41+00:00",
+            "status": "paid",
+            "paid_at": "2026-12-27T15:17:37+00:00",
+            "failed_at": null,
+            "wallets_before": {
+                "tokens": 200,
+                "credits": 100
+            },
+            "subscription_status_before": "active",
+            "http": 200,
+            "wallets_after": {
+                "tokens": 200,
+                "credits": 150
+            },
+            "subscription_status_after": "active",
+            "plan_after": "canary_pro",
+            "invoices": [
+                {
+                    "id": 8,
+                    "serial": "IN-26000008",
+                    "kind": "subscription",
+                    "gross": 2400,
+                    "net": 2000,
+                    "period_start": "2026-12-27T00:16:03+00:00",
+                    "period_end": "2027-01-27T00:16:03+00:00",
+                    "lines": [
+                        {
+                            "kind": "plan",
+                            "amount_net": 2000,
+                            "quantity": 1
+                        }
+                    ]
+                }
+            ],
+            "replayed_at": "2026-12-27T15:17:42+00:00",
+            "redelivery_http": 200,
+            "done": true,
+            "late_deliveries": [
+                {
+                    "delivery": 54,
+                    "received_at": "2026-12-27T15:17:38.286Z",
+                    "status": "paid",
+                    "http": 200,
+                    "changed": false
+                }
+            ]
+        },
+        "tr_vj84NjHy3bTUuRD8AhUbJ": {
+            "scenario": "scheduled_change",
+            "kind": "renewal",
+            "subscription_id": "sub_Hfn7Ck87HM",
+            "created_at": "2026-12-27T00:16:03+00:00",
+            "amount": "12.00",
+            "method": "directdebit",
+            "first_seen_at": "2026-12-27T15:17:43+00:00",
+            "pending_replay": {
+                "status": "pending",
+                "http": 200,
+                "source": "synthetic"
+            },
+            "settle_started_at": "2026-12-27T15:17:44+00:00",
+            "settled_to": "paid",
+            "settled_at": "2026-12-27T15:17:49+00:00",
+            "status": "paid",
+            "paid_at": "2026-12-27T15:17:45+00:00",
+            "failed_at": null,
+            "wallets_before": {
+                "tokens": 100,
+                "credits": 100
+            },
+            "subscription_status_before": "active",
+            "http": 200,
+            "wallets_after": {
+                "tokens": 100,
+                "credits": 150
+            },
+            "subscription_status_after": "active",
+            "plan_after": "canary_basic",
+            "invoices": [
+                {
+                    "id": 9,
+                    "serial": "IN-26000009",
+                    "kind": "subscription",
+                    "gross": 1200,
+                    "net": 1000,
+                    "period_start": "2026-12-27T00:16:03+00:00",
+                    "period_end": "2027-01-27T00:16:03+00:00",
+                    "lines": [
+                        {
+                            "kind": "plan",
+                            "amount_net": 1000,
+                            "quantity": 1
+                        }
+                    ]
+                }
+            ],
+            "replayed_at": "2026-12-27T15:17:50+00:00",
+            "redelivery_http": 200,
+            "done": true,
+            "late_deliveries": [
+                {
+                    "delivery": 55,
+                    "received_at": "2026-12-27T15:17:46.012Z",
+                    "status": "paid",
+                    "http": 200,
+                    "changed": false
+                }
+            ]
+        },
+        "tr_sQwfYb38qgVyURj9AhUbJ": {
+            "scenario": "recurring_coupon",
+            "kind": "renewal",
+            "subscription_id": "sub_RypzvpzfAT",
+            "created_at": "2026-12-27T00:16:03+00:00",
+            "amount": "12.00",
+            "method": "directdebit",
+            "first_seen_at": "2026-12-27T15:17:51+00:00",
+            "pending_replay": {
+                "status": "pending",
+                "http": 200,
+                "source": "synthetic"
+            },
+            "settle_started_at": "2026-12-27T15:17:52+00:00",
+            "settled_to": "paid",
+            "settled_at": "2026-12-27T15:17:57+00:00",
+            "status": "paid",
+            "paid_at": "2026-12-27T15:17:53+00:00",
+            "failed_at": null,
+            "wallets_before": {
+                "tokens": 200,
+                "credits": 100
+            },
+            "subscription_status_before": "active",
+            "http": 200,
+            "wallets_after": {
+                "tokens": 200,
+                "credits": 150
+            },
+            "subscription_status_after": "active",
+            "plan_after": "canary_pro",
+            "invoices": [
+                {
+                    "id": 10,
+                    "serial": "IN-26000010",
+                    "kind": "subscription",
+                    "gross": 1200,
+                    "net": 1000,
+                    "period_start": "2026-12-27T00:16:03+00:00",
+                    "period_end": "2027-01-27T00:16:03+00:00",
+                    "lines": [
+                        {
+                            "kind": "plan",
+                            "amount_net": 2000,
+                            "quantity": 1
+                        },
+                        {
+                            "kind": "coupon",
+                            "amount_net": -1000,
+                            "quantity": 1
+                        }
+                    ]
+                }
+            ],
+            "replayed_at": "2026-12-27T15:17:59+00:00",
+            "redelivery_http": 200,
+            "done": true,
+            "late_deliveries": [
+                {
+                    "delivery": 56,
+                    "received_at": "2026-12-27T15:17:54.111Z",
+                    "status": "paid",
+                    "http": 200,
+                    "changed": false
+                }
+            ]
         }
     },
-    "jobs_ran_on": "2026-12-26",
+    "jobs_ran_on": "2026-12-27",
     "jobs_runs": [
         "2026-11-26T20:52:03+00:00",
         "2026-11-27T08:15:47+00:00",
@@ -606,7 +859,8 @@
         "2026-12-23T15:45:59+00:00",
         "2026-12-24T15:40:08+00:00",
         "2026-12-25T15:40:45+00:00",
-        "2026-12-26T14:52:49+00:00"
+        "2026-12-26T14:52:49+00:00",
+        "2026-12-27T15:18:04+00:00"
     ],
     "events": [
         {
@@ -693,6 +947,31 @@
             "event": "SubscriptionExpired",
             "scenario": "failed_renewal",
             "at": "2026-11-30T21:22:32+00:00"
+        },
+        {
+            "event": "PaymentSucceeded",
+            "scenario": "renewal",
+            "at": "2026-12-27T15:17:34+00:00"
+        },
+        {
+            "event": "PaymentSucceeded",
+            "scenario": "overage",
+            "at": "2026-12-27T15:17:42+00:00"
+        },
+        {
+            "event": "PaymentSucceeded",
+            "scenario": "scheduled_change",
+            "at": "2026-12-27T15:17:50+00:00"
+        },
+        {
+            "event": "CouponRedeemed",
+            "scenario": "recurring_coupon",
+            "at": "2026-12-27T15:17:58+00:00"
+        },
+        {
+            "event": "PaymentSucceeded",
+            "scenario": "recurring_coupon",
+            "at": "2026-12-27T15:17:59+00:00"
         }
     ],
     "visits": [
@@ -1026,9 +1305,27 @@
             "problems": [],
             "warnings": [],
             "log": []
+        },
+        {
+            "at": "2026-12-27T15:18:18+00:00",
+            "created_world": false,
+            "jobs_ran": true,
+            "observations": [
+                "renewal: renewal tr_3cQsPZZnYh86bdy4AhUbJ 24.00 paid created 2026-12-27T00:16 \u2192 200, invoice IN-26000007 2400",
+                "overage: renewal tr_nrBVby3eWbHWpwc6AhUbJ 24.00 paid created 2026-12-27T00:16 \u2192 200, invoice IN-26000008 2400",
+                "scheduled_change: renewal tr_vj84NjHy3bTUuRD8AhUbJ 12.00 paid created 2026-12-27T00:16 \u2192 200, invoice IN-26000009 1200",
+                "recurring_coupon: renewal tr_sQwfYb38qgVyURj9AhUbJ 12.00 paid created 2026-12-27T00:16 \u2192 200, invoice IN-26000010 1200",
+                "renewal: Mollie delivered tr_3cQsPZZnYh86bdy4AhUbJ again (2026-12-27T15:17:29.309Z, paid) \u2192 200, nothing changed",
+                "overage: Mollie delivered tr_nrBVby3eWbHWpwc6AhUbJ again (2026-12-27T15:17:38.286Z, paid) \u2192 200, nothing changed",
+                "scheduled_change: Mollie delivered tr_vj84NjHy3bTUuRD8AhUbJ again (2026-12-27T15:17:46.012Z, paid) \u2192 200, nothing changed",
+                "recurring_coupon: Mollie delivered tr_sQwfYb38qgVyURj9AhUbJ again (2026-12-27T15:17:54.111Z, paid) \u2192 200, nothing changed"
+            ],
+            "problems": [],
+            "warnings": [],
+            "log": []
         }
     ],
-    "last_checked_at": "2026-12-26T14:52:54+00:00",
+    "last_checked_at": "2026-12-27T15:18:18+00:00",
     "last_problems": [],
     "receiver": {
         "webhooks": {
@@ -1075,7 +1372,13 @@
             }
         },
         "foreign_deliveries": 1,
-        "cursor": 52
+        "cursor": 56,
+        "replayed": [
+            53,
+            54,
+            55,
+            56
+        ]
     },
     "retry_probes": {
         "sets": [
