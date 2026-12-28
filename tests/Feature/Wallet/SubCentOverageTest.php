@@ -1302,3 +1302,206 @@ it('labels the invoice line in the language the overage was charged in', functio
     expect($label)->toContain('Mehrverbrauch')
         ->and($invoice->line_items[0]['label'])->toBe($label);
 });
+
+it('quotes no overage for a change that leaves plan and interval alone, as it charges none', function (string $what, int $quota): void {
+    config()->set('mollie-billing-plans.plans.big.intervals.monthly.seat_price_net', 0);
+    config()->set('mollie-billing-plans.plans.big.intervals.monthly.included_usages.Tokens', $quota);
+    $billable = subCentBillable('big', -3_000_000);
+
+    $change = $what === 'seats'
+        ? ['seats' => 3]
+        : ['planCode' => 'big', 'interval' => 'monthly', 'seats' => 3]; // what the plan page sends
+    $request = new GraystackIT\MollieBilling\Services\Billing\SubscriptionUpdateRequest(...$change);
+    $preview = app(PreviewService::class)->previewUpdate($billable, $request);
+
+    app(GraystackIT\MollieBilling\Services\Billing\UpdateSubscription::class)->update($billable, $request);
+
+    expect($this->payments)->toBe([])
+        ->and(tokenBalance($billable))->toBe(-3_000_000)
+        ->and($billable->getBillingSeatCount())->toBe(3)
+        ->and($preview['usageOverageChargeNet'])->toBe(0)
+        ->and($preview['usageOverageChargeGross'])->toBe(0)
+        ->and($preview['usageOverageDueWithChange'])->toBeFalse()
+        ->and($preview['usageChanges']['Tokens']['unresolved_overage'] ?? 0)->toBe(0);
+})->with(['seats', 'the plan page, plan unchanged'])->with(['pay per use' => 0, 'with a quota' => 1_000]);
+
+/** Run `$meanwhile` once while a charge works out its VAT: after it read what is owed, before it writes. */
+function whileChargeIsPriced(Closure $meanwhile): void
+{
+    $once = function () use (&$meanwhile): void {
+        $run = $meanwhile;
+        $meanwhile = null;
+        $run === null ?: $run();
+    };
+
+    app()->bind(GraystackIT\MollieBilling\Services\Vat\VatCalculationService::class, fn ($app) => new class ($app->make(Mpociot\VatCalculator\VatCalculator::class), $once) extends GraystackIT\MollieBilling\Services\Vat\VatCalculationService
+    {
+        public function __construct(Mpociot\VatCalculator\VatCalculator $calculator, private readonly Closure $once)
+        {
+            parent::__construct($calculator);
+        }
+
+        public function calculate(string $country, int $netAmount, ?GraystackIT\MollieBilling\Contracts\Billable $billable = null): array
+        {
+            ($this->once)();
+
+            return parent::calculate($country, $netAmount, $billable);
+        }
+    });
+}
+
+it('charges units once that the expiry sets aside while another charge is being made', function (int $usedMeanwhile): void {
+    config()->set('wallet.cache.ttl', null); // see above
+    $this->travelTo('2026-04-02 02:00:00');
+    $billable = subCentBillable('big', -3_000_000, [
+        'subscription_period_starts_at' => '2026-03-01 10:00:00',
+        'subscription_status' => SubscriptionStatus::Cancelled,
+        'subscription_ends_at' => '2026-04-01 10:00:00',
+    ]);
+
+    $meanwhile = 0;
+    whileChargeIsPriced(function () use ($billable, $usedMeanwhile, &$meanwhile): void {
+        $meanwhile++;
+        $other = TestBillable::query()->findOrFail($billable->getKey());
+
+        if ($usedMeanwhile > 0) {
+            $other->getWallet('Tokens')->forceWithdraw($usedMeanwhile, ['type' => 'Tokens', 'reason' => 'usage']);
+        }
+
+        app(ChargeUsageOverageDirectly::class)->setAsideAfterEnd($other);
+    });
+
+    app(ChargeUsageOverageDirectly::class)->handle($billable);
+    expect($meanwhile)->toBe(1);
+
+    // Whatever the first one did, the nightly passes bring in what is left.
+    $settled = 0;
+    foreach (range(1, 3) as $night) {
+        $this->travel(1)->days();
+        runOveragePass();
+
+        for (; $settled < count($this->payments); $settled++) {
+            settleSubCentOverage($billable, $this->payments[$settled], 'tr_overage_'.($settled + 1));
+        }
+    }
+
+    $net = (int) BillingInvoice::query()->where('billable_id', $billable->getKey())->sum('amount_net');
+    expect($net)->toBe(300 + intdiv($usedMeanwhile, 10_000))
+        ->and(tokenBalance($billable))->toBe(0)
+        ->and(app(ChargeUsageOverageDirectly::class)->linesAfterEnd($billable->refresh()))->toBe([]);
+})->with(['nothing used in between' => 0, 'units used in between' => 2_000_000]);
+
+function fakeRefundsAtMollie(): object
+{
+    $calls = (object) ['gross' => []];
+    app()->bind(RefundInvoiceService::class, fn ($app): RefundInvoiceService => new class ($app->make(InvoiceService::class), $app->make(WalletUsageService::class), $calls) extends RefundInvoiceService
+    {
+        public function __construct(InvoiceService $invoices, WalletUsageService $wallet, private readonly object $calls)
+        {
+            parent::__construct($invoices, $wallet);
+        }
+
+        protected function callMollieRefund(string $paymentId, int $grossCents, string $description, string $currency): ?string
+        {
+            $this->calls->gross[] = $grossCents;
+
+            return 'rf_'.uniqid();
+        }
+    });
+
+    return $calls;
+}
+
+it('gives units back that are worth nothing by themselves, without a refund of 0.00', function (string $how): void {
+    $calls = fakeRefundsAtMollie();
+    $billable = subCentBillable('big', -12_000); // 1.2 ct, charged as 1
+    app(ChargeUsageOverageDirectly::class)->handle($billable);
+    $invoice = settleSubCentOverage($billable, $this->payments[0]);
+    expect($invoice->amount_net)->toBe(1)->and(tokenBalance($billable))->toBe(0);
+
+    $refunds = app(RefundInvoiceService::class);
+    $refund = fn (int $units): BillingInvoice => $refunds->refundOverageUnits($invoice->refresh(), 'Tokens', $units, RefundReasonCode::Goodwill);
+    $creditNotes = fn (): int => BillingInvoice::query()->where('invoice_kind', 'refund')->count();
+
+    // 0.4 ct: no money, no document, but the units.
+    expect($refund(4_000)->is($invoice))->toBeTrue()
+        ->and($creditNotes())->toBe(0)
+        ->and(tokenBalance($billable))->toBe(4_000);
+
+    // The running total reaches the cent with the next ones: nothing is lost by the parts.
+    expect((int) $refund(4_000)->amount_net)->toBe(-1)
+        ->and($creditNotes())->toBe(1)
+        ->and(tokenBalance($billable))->toBe(8_000);
+
+    // The money is all back, 4,000 units are not.
+    match ($how) {
+        'units' => $refund(4_000),
+        'bulk' => $refunds->refundOverageUnitsBulk($invoice->refresh(), ['Tokens' => 4_000], RefundReasonCode::Goodwill),
+        'fully' => $refunds->refundFully($invoice->refresh(), RefundReasonCode::Goodwill),
+    };
+
+    expect($creditNotes())->toBe(1)
+        ->and($calls->gross)->toBe([1])
+        ->and((int) $invoice->refresh()->refunded_net)->toBe(1)
+        ->and(tokenBalance($billable))->toBe(12_000)
+        ->and(fn () => $refund(1))->toThrow(GraystackIT\MollieBilling\Exceptions\InvalidBillingInputException::class)
+        ->and(fn () => $refunds->refundFully($invoice->refresh(), RefundReasonCode::Goodwill))
+        ->toThrow(GraystackIT\MollieBilling\Exceptions\InvalidBillingInputException::class)
+        ->and(tokenBalance($billable))->toBe(12_000);
+})->with(['units', 'bulk', 'fully']);
+
+it('does not hand out units for a refund of nothing that they are worth more than', function (): void {
+    $calls = fakeRefundsAtMollie();
+    $billable = subCentBillable('big', -3_000_000);
+    app(ChargeUsageOverageDirectly::class)->handle($billable);
+    $invoice = settleSubCentOverage($billable, $this->payments[0]);
+    $refunds = app(RefundInvoiceService::class);
+
+    expect(fn () => $refunds->refund($invoice, ['amount_net' => 0, 'wallet_credits' => ['Tokens' => 3_000_000], 'reason_code' => RefundReasonCode::Goodwill]))
+        ->toThrow(GraystackIT\MollieBilling\Exceptions\InvalidBillingInputException::class);
+
+    // The money went back as goodwill, without units: "the rest" is not all of them for free.
+    $refunds->refundPartially($invoice->refresh(), 300, RefundReasonCode::Goodwill);
+    expect(fn () => $refunds->refundFully($invoice->refresh(), RefundReasonCode::Goodwill))
+        ->toThrow(GraystackIT\MollieBilling\Exceptions\InvalidBillingInputException::class)
+        ->and(tokenBalance($billable))->toBe(0)
+        ->and($calls->gross)->toHaveCount(1);
+});
+
+it('takes the lines of a refused charge along that are on no wallet', function (string $origin): void {
+    if ($origin === 'set aside at the expiry') {
+        $billable = expiredWithDebitOnItsWay();
+        settleSubCentOverage($billable, $this->payments[0]);
+    } else {
+        $billable = subCentBillable('big', -2_000_000);
+        app(ChargeUsageOverageDirectly::class)->handle($billable);
+        app(ChargeUsageOverageDirectly::class)->deferFailedCycle($billable->refresh());
+        $this->travel(ChargeUsageOverageDirectly::RECOLLECT_AFTER_DAYS + 1)->days();
+    }
+
+    config()->set('mollie-billing.minimum_overage_charge_net', 0);
+    expect(tokenBalance($billable))->toBe(0);
+    $made = count($this->payments);
+    $this->mollieRefuses = true;
+    expect(fn () => app(ChargeUsageOverageDirectly::class)->handle($billable->refresh()))->toThrow('refused')
+        ->and(array_column(chargedOverageLines($billable), 'total_net'))->toBe([200]);
+    $this->mollieRefuses = false;
+
+    // Bought again, or simply gone on: the renewal charges before the retry does.
+    $billable->refresh()->forceFill([
+        'subscription_status' => SubscriptionStatus::Active, 'subscription_source' => SubscriptionSource::Mollie,
+        'subscription_plan_code' => 'big', 'subscription_interval' => SubscriptionInterval::Monthly,
+        'subscription_ends_at' => null,
+    ])->save();
+    app(ChargeUsageOverageDirectly::class)->handle($billable);
+    expect($this->payments)->toHaveCount($made); // nothing new: left to the retry
+
+    $billable->refresh()->getWallet('Tokens')->forceWithdraw(1_000_000, ['type' => 'Tokens', 'reason' => 'usage']);
+    app(ChargeUsageOverageDirectly::class)->handle($billable->refresh());
+
+    expect($this->payments)->toHaveCount($made + 1)
+        ->and(array_column(chargedOverageLines($billable), 'total_net'))->toBe([200, 100]);
+
+    settleSubCentOverage($billable, $this->payments[$made], 'tr_overage_'.($made + 1));
+    expect(tokenBalance($billable))->toBe(0);
+})->with(['set aside at the expiry', 'standing from a failed cycle']);

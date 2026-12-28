@@ -491,6 +491,11 @@ class PreviewService
         $heldBackIsSmall = $overageCharge->heldBackIsBelowMinimum($billable);
         $overageCannotWait = false;
 
+        // Usage is settled with a change of plan or interval, the only ones that move a quota:
+        // UpdateSubscription runs WalletPlanChangeAdjuster for no other. What is owed stays on
+        // the wallet through a change of seats or addons, for the charge at the period's end.
+        $settlesUsage = $planChanged || $intervalChanged;
+
         foreach ($this->catalog->allUsageTypes() as $usageType) {
             $rollover = $this->catalog->usageRollover($usageType);
             $currentQuota = $this->catalog->includedUsage($currentPlan, $currentInterval, $usageType);
@@ -523,7 +528,7 @@ class PreviewService
             // tell the customer. It quoted €0.00 for usage and the change then charged the
             // prorated excess. And not gated on the old quota either: without one, all that is
             // owed is excess (see WalletPlanChangeAdjuster::adjust()).
-            if ($periodStart !== null && $periodEnd !== null) {
+            if ($settlesUsage && $periodStart !== null && $periodEnd !== null) {
                 $usageProrata = BillingPolicy::computeUsageOverageForPlanChange(
                     $currentQuota,
                     $planOnlyBalance,
@@ -558,7 +563,7 @@ class PreviewService
             // A free plan becomes a Local subscription, which runs up no overage.
             $canAddUp = $newNet > 0 && $overageCharge->overageCanAddUp($billable, $newPlan, $newInterval, $usageType);
 
-            if (! $canAddUp && $wallet !== null) {
+            if ($settlesUsage && ! $canAddUp && $wallet !== null) {
                 $overageLines = app(\GraystackIT\MollieBilling\Services\Wallet\WalletPlanChangeAdjuster::class)
                     ->recordedUnitsDue($billable, $wallet, $heldBackIsSmall);
             }

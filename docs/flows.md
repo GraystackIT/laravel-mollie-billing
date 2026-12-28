@@ -1228,6 +1228,8 @@ flowchart TD
 - **Units priced per quantity that come to 0.00** are held back with their price and period, or let
   go where the plan has no overage for the type (`settleUnitsWorthNothing()`, before every charge
   from the wallets; at a plan change `recordedUnitsDue()`).
+- **A charge from the wallets after one Mollie refused** replaces its snapshot and takes the lines
+  along that are on no wallet any more (`refusedLinesOffTheWallet()`).
 - **An excess below `minimum_overage_charge_net`** is not charged by the change either: it goes back
   on the wallet with the old plan's price, and the preview says so (`usageOverageBelowMinimum`).
   Where the new plan has no overage for the type it is charged with the change all the same
@@ -1239,7 +1241,8 @@ flowchart TD
   usage of the last day are one payment. While another overage payment is in flight — the direct
   debit of the night before — there is no slot for a second one: the rest leaves the wallet with its
   price and period (`ChargeUsageOverageDirectly::setAsideAfterEnd()`, `subscription_meta.usage_overage_after_end`),
-  and pass 3 charges it the first night the slot is free. Without a mandate the units stay on the
+  and pass 3 charges it the first night the slot is free. A charge that read the wallets before that
+  and would write its snapshot after it stands down. Without a mandate the units stay on the
   wallet and the quota of a later subscription pays for them.
 - **Immediate cancellation** charges the open overage at once ([15](#15-cancellation-resubscribe-expiry)),
   for a period that ends with the cancellation day, not with the billing date it never

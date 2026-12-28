@@ -233,8 +233,13 @@ rounded once. `Support\UsagePrice` is the one place that knows the pair; on line
   unit price = net, and the unit price does not fit a cent. The arithmetic is in the description.
 - **A refund of units is the difference of two running totals** over the type's lines in the order
   they were billed, not units × price: partial refunds rounded one by one add up to more than was
-  paid, and one type can be billed at two prices. A part that comes to 0.00 is refused
-  like any refund of nothing.
+  paid, and one type can be billed at two prices. A part that comes to 0.00 gives the units back
+  and nothing else (`returnUnitsWorthNothing()`): no Mollie refund, no credit note, no
+  `InvoiceRefunded`. They are counted as `returned_units` on the invoice line they were billed on,
+  so the running total goes on from them. Refused, the last units of a line could not be returned
+  at all once its cents were. Units that are worth something are still never returned for 0.00.
+- **The preview settles usage only with a change of plan or interval**, as `UpdateSubscription`
+  does. A change of seats or addons quoted overage "due now" that nothing charged.
 
 `tests/Feature/Wallet/SubCentOverageTest.php`.
 
@@ -246,7 +251,9 @@ slot: 11.00 waiting became 3.00, and the rest was left on the wallet without a p
 already left the wallet, nowhere. The excess now goes back on the wallet with its price, as beside a
 payment in flight, and the preview says it is collected with the next debit (`slotIsTaken()`). Not
 `chargeIsInFlight()`, which stays false: a refused charge does not freeze the debt, and `handle()`
-may charge the wallets its lines came from again.
+may charge the wallets its lines came from again. Lines that are on no wallet any more (a plan
+change's excess, a standing debt, what an expiry set aside) go into that new charge, because its
+snapshot replaces the refused one (`refusedLinesOffTheWallet()`).
 
 The lines of a plan change carry the period of the plan being left (`adjust()`), because an interval
 change has already started the new period when they are charged or put back.
@@ -277,7 +284,9 @@ period.
   webhook that frees the slot: a handler that has written an invoice is not repeated. If the first
   debit fails for good, both are asked for once more together after `RECOLLECT_AFTER_DAYS`, and then
   stand as one debt like any other. A line is taken over in the write that fills the slot, so it is
-  never in both places.
+  never in both places. A charge that was priced while the expiry set units aside writes nothing
+  and stands down: it has read units from the wallet that are in the queue by now. It compares the
+  queue instead of holding a lock, because pricing asks for the VAT, possibly over the network.
 - **Charged whatever the amount on a plan without overage for the type** (maintainer's decision,
   27 December 2026: "in that case it has to be paid"). There nothing joins the units, so they never
   reach the minimum, and a negative balance on a hard-capped plan refuses every debit until the

@@ -45,6 +45,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The plan-change preview counts what is owed for a pay-per-use type (no quota on either plan). The
   change always charged it; the screen did not say so.
 - A refund of overage units uses each invoice line's own price where a type was billed at two.
+- The preview of a change that leaves plan and interval alone no longer quotes overage: the change
+  charges none.
+- An overage charge made after one that Mollie refused no longer drops that one's lines where they
+  had left the wallet already (excess of a plan change, a standing debt).
 - Units a plan change puts back on the wallet are no longer counted as usage a second time on the
   usage page (`plan_change_pending_overage`, `plan_change_excess_uncharged`).
 - An overage payment with many lines no longer exceeds Mollie's 1024 bytes of metadata. Its lines
