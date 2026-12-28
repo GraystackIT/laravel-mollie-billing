@@ -830,7 +830,7 @@
             ]
         }
     },
-    "jobs_ran_on": "2026-12-27",
+    "jobs_ran_on": "2026-12-28",
     "jobs_runs": [
         "2026-11-26T20:52:03+00:00",
         "2026-11-27T08:15:47+00:00",
@@ -860,7 +860,8 @@
         "2026-12-24T15:40:08+00:00",
         "2026-12-25T15:40:45+00:00",
         "2026-12-26T14:52:49+00:00",
-        "2026-12-27T15:18:04+00:00"
+        "2026-12-27T15:18:04+00:00",
+        "2026-12-28T18:57:09+00:00"
     ],
     "events": [
         {
@@ -1323,9 +1324,20 @@
             "problems": [],
             "warnings": [],
             "log": []
+        },
+        {
+            "at": "2026-12-28T18:57:27+00:00",
+            "created_world": false,
+            "jobs_ran": true,
+            "observations": [
+                "Retry probes started (503x3, 500always); read after 30 h"
+            ],
+            "problems": [],
+            "warnings": [],
+            "log": []
         }
     ],
-    "last_checked_at": "2026-12-27T15:18:18+00:00",
+    "last_checked_at": "2026-12-28T18:57:27+00:00",
     "last_problems": [],
     "receiver": {
         "webhooks": {
@@ -1594,6 +1606,25 @@
                         "attempts_after_first_ok": 0
                     }
                 }
+            },
+            {
+                "created_at": "2026-12-28T18:57:12+00:00",
+                "tag": "20261228T185712",
+                "probes": {
+                    "503x3": {
+                        "payment_id": "tr_FEQTWFpKYtZoCDr4eJZbJ",
+                        "path": "/probe/503/3/20261228T185712-503x3",
+                        "created_at": "2026-12-28T18:57:13+00:00",
+                        "paid_at": "2026-12-28T18:57:19+00:00"
+                    },
+                    "500always": {
+                        "payment_id": "tr_hjnmWzMC5hDDkQmueJZbJ",
+                        "path": "/probe/500/always/20261228T185712-500always",
+                        "created_at": "2026-12-28T18:57:21+00:00",
+                        "paid_at": "2026-12-28T18:57:24+00:00"
+                    }
+                },
+                "completed_at": null
             }
         ],
         "baseline": {
