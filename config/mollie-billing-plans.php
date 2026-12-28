@@ -28,6 +28,8 @@ return [
                     'base_price_net' => 0,
                     'seat_price_net' => null,
                     'included_usages' => ['Tokens' => 0, 'SMS' => 0],
+                    // Cents per unit, or ['price' => 10, 'per' => 100_000] for a price below
+                    // one cent (10 ct per 100,000 units).
                     // A quota with no overage price cannot be charged for overuse.
                     // When that is deliberate, declare it as `'Tokens' => false`
                     // instead of omitting the key — otherwise `billing:check-config`
@@ -86,6 +88,8 @@ return [
 
     // `'visible' => false` keeps a feature off the plan and addon cards a customer reads,
     // while it still unlocks like any other — for technical feature codes.
+    // `'countries' => ['AT']` unlocks it only for customers whose billing country is listed
+    // (ISO 3166-1 alpha-2); missing or empty = everywhere.
     'features' => [
         'dashboard' => [
             'name' => 'Dashboard',
@@ -112,8 +116,9 @@ return [
         ],
     ],
 
-    // An addon with `countries` is sold only to customers whose billing country is listed
+    // A plan or an addon with `countries` is sold only to customers whose billing country is listed
     // (ISO 3166-1 alpha-2); missing or empty = everywhere. One already held stays.
+    // 'plans' => ['austria' => ['countries' => ['AT'], …]],
     // 'addons' => ['fiscal-signature' => ['countries' => ['AT'], …]],
 
     // Quantifiable addons and capacities. An addon with `quantity` can be booked any

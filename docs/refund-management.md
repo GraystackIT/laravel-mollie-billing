@@ -77,6 +77,8 @@ Refund specific overage units. The refund amount is computed from the unit price
 $refundService->refundOverageUnits($invoice, 'Tokens', 1000, RefundReasonCode::Goodwill);
 ```
 
+For a price per quantity (`['price' => 10, 'per' => 100_000]`) the amounts of several partial refunds add up to exactly what the line charged. Units that come to 0.00 are refused; refund more of them at once.
+
 #### `refundOverageUnitsBulk($invoice, $unitsPerType, $reason, $reasonText)`
 
 Refund overage units across multiple usage types in a single call.

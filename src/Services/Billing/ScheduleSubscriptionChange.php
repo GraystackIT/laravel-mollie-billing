@@ -206,6 +206,8 @@ class ScheduleSubscriptionChange
                 $this->validator->assertPlanSelectable($billable, $newPlan);
             }
 
+            $this->validator->assertPlanSoldInCountry($billable, $newPlan);
+
             // Same rule, same place as the immediate path: see
             // ValidateSubscriptionChange::assertIntervalChangeAllowed().
             if ($newInterval !== $currentInterval) {
@@ -1174,6 +1176,7 @@ class ScheduleSubscriptionChange
             $e instanceof \GraystackIT\MollieBilling\Exceptions\PastDueExpansionNotAllowedException => 'payment_outstanding',
             $e instanceof LocalSubscriptionUpgradeRequiresMolliePathException,
             $e instanceof HiddenPlanNotSelectableException,
+            $e instanceof \GraystackIT\MollieBilling\Exceptions\PlanNotSoldInCountryException,
             $e instanceof IntervalNotOfferedException,
             $e instanceof \GraystackIT\MollieBilling\Exceptions\AddonNotAllowedException,
             $e instanceof \GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException,

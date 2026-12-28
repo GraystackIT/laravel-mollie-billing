@@ -169,6 +169,10 @@ interface SubscriptionCatalogInterface
      * declaration — the two are behaviourally identical, the latter only exists
      * so `billing:check-config` can tell a deliberate no-overage quota apart
      * from a forgotten price.
+     *
+     * In whole minor units, so a price below that cannot be said here — a catalog states
+     * it through {@see UsagePricePerQuantityCatalogInterface}. Code that has to know what
+     * overage costs asks `UsagePrice::of()`, which reads both.
      */
     public function usageOveragePrice(string $planCode, ?string $interval, string $usageType): ?int;
 

@@ -122,8 +122,8 @@ new class extends Component {
     }
 
     /**
-     * Plan cards to render: every visible plan, plus the billable's own plan when
-     * that one is hidden.
+     * Plan cards to render: every visible plan sold in the billable's country, plus the
+     * billable's own plan when that one is hidden or not sold there (any more).
      *
      * Keeping the own plan in the list is what makes a subscriber on a hidden
      * plan see it at all — with the "current" badge, its features, seats and
@@ -135,11 +135,14 @@ new class extends Component {
     public function selectablePlans(?Billable $billable = null): array
     {
         $catalog = app(SubscriptionCatalogInterface::class);
-        $ownPlan = ($billable ?? $this->resolveBillable())?->getBillingSubscriptionPlanCode();
+        $billable ??= $this->resolveBillable();
+        $ownPlan = $billable?->getBillingSubscriptionPlanCode();
+        $country = $billable?->getBillingCountry();
 
         return array_values(array_filter(
             $catalog->allPlans(),
-            fn (string $code): bool => ! $catalog->planIsHidden($code) || $code === $ownPlan,
+            fn (string $code): bool => $code === $ownPlan
+                || (! $catalog->planIsHidden($code) && \GraystackIT\MollieBilling\Support\PlanCountries::sells($catalog, $code, $country)),
         ));
     }
 
@@ -160,6 +163,19 @@ new class extends Component {
         }
 
         if ($this->selectedPlan !== null && ! in_array($this->selectedPlan, $this->selectablePlans($billable), true)) {
+            $catalog = app(SubscriptionCatalogInterface::class);
+
+            // The country moved since the plan was picked: say so. A hidden plan is not named.
+            if (in_array($this->selectedPlan, $catalog->visiblePlans(), true)
+                && ! \GraystackIT\MollieBilling\Support\PlanCountries::sells($catalog, $this->selectedPlan, $billable?->getBillingCountry())
+            ) {
+                $this->toast(\GraystackIT\MollieBilling\Support\ExceptionMessage::for(
+                    new \GraystackIT\MollieBilling\Exceptions\PlanNotSoldInCountryException($this->selectedPlan, $billable?->getBillingCountry(), $catalog->planName($this->selectedPlan)),
+                ), 'danger');
+
+                return false;
+            }
+
             $this->rejectSelection();
 
             return false;
@@ -1310,7 +1326,8 @@ new class extends Component {
                 $isSelected = $selectedPlan === $code;
                 $netPrice = $catalog->basePriceNet($code, $selectedInterval);
                 // Only what a customer should read; a hidden feature code still unlocks.
-                $features = $catalog->visiblePlanFeatures($code);
+                // One not unlocked in the customer's country is not promised.
+                $features = \GraystackIT\MollieBilling\Support\FeatureCountries::unlocked($catalog, $catalog->visiblePlanFeatures($code), $billable?->getBillingCountry());
                 $seats = $catalog->includedSeats($code);
                 $savings = $selectedInterval === 'yearly' ? $catalog->yearlySavingsPercent($code) : 0;
                 $isFree = $netPrice === 0;
@@ -1408,16 +1425,19 @@ new class extends Component {
                         }
 
                         foreach ($includedUsages as $usageType => $included) {
-                            $overageNet = $catalog->usageOveragePrice($code, $selectedInterval, $usageType);
+                            $overagePrice = \GraystackIT\MollieBilling\Support\UsagePrice::of($catalog, $code, $selectedInterval, $usageType);
+                            $overageNet = $overagePrice?->price;
                             $overageDisplay = $overageNet !== null ? $toDisplayCents($overageNet) : null;
                             $usageLabel = $catalog->usageTypeName($usageType);
+                            // "Token", or "100.000 Tokens" for a price per quantity.
+                            $overageUnit = \GraystackIT\MollieBilling\Support\UsagePrice::unitLabel((string) $usageType, $usageLabel, $overagePrice?->per ?? 1);
                             $quotaRows[] = [
                                 'label' => __('billing::portal.usage_included_count', ['count' => number_format($included), 'type' => $usageLabel]),
-                                'unit' => $usageLabel,
+                                'unit' => $overageUnit,
                                 'extra_net' => $overageNet,
                                 'extra' => $overageDisplay !== null && $overageDisplay > 0 ? $overageDisplay : null,
                                 'extra_title' => $overageDisplay !== null && $overageDisplay > 0
-                                    ? __('billing::portal.usage_overage_price', ['currency' => $currencySymbol, 'price' => BillingMoney::numberFromMinor($overageDisplay), 'type' => $usageLabel])
+                                    ? __(($overagePrice?->per ?? 1) > 1 ? 'billing::portal.usage_overage_price_per' : 'billing::portal.usage_overage_price', ['currency' => $currencySymbol, 'price' => BillingMoney::numberFromMinor($overageDisplay), 'type' => $overageUnit])
                                     : null,
                             ];
                         }
@@ -1652,12 +1672,15 @@ new class extends Component {
                     @if ($hasUsageChanges)
                         <div class="space-y-4 sm:border-l sm:border-zinc-200/75 sm:pl-6 sm:dark:border-zinc-700/50">
                             @foreach (($preview['usageChanges'] ?? []) as $usageType => $usage)
-                                <div class="flex items-start gap-3">
+                                {{-- No quota on either plan: there is none to compare, only units to settle. --}}
+                                @php $payPerUse = ($usage['current'] ?? 0) <= 0 && ($usage['new'] ?? 0) <= 0; @endphp
+                                <div class="flex items-start gap-3" dusk="usage-change-{{ $usageType }}">
                                     <div class="mt-0.5 flex size-8 items-center justify-center rounded-lg bg-zinc-100 dark:bg-zinc-800">
                                         <flux:icon.chart-bar class="size-4 text-zinc-500" />
                                     </div>
                                     <div class="min-w-0 flex-1">
                                         <flux:subheading size="sm" class="text-zinc-400 dark:text-zinc-500">{{ __('billing::portal.usage') }} · {{ ucfirst($usageType) }}</flux:subheading>
+                                        @if (! $payPerUse)
                                         <flux:text class="mt-0.5 font-medium">
                                             @if ($usage['diff'] !== 0)
                                                 {{ __('billing::portal.preview_usage_from_to', [
@@ -1681,6 +1704,7 @@ new class extends Component {
                                                 'quota' => number_format($usage['current'] ?? 0),
                                             ]) }}
                                         </flux:text>
+                                        @endif
 
                                         {{-- Prorated usage settlement details --}}
                                         @if ($usage['diff'] !== 0 || ($usage['excess'] ?? 0) > 0 || ($usage['actually_used'] ?? 0) > 0)
@@ -1691,7 +1715,7 @@ new class extends Component {
                                                         'quota' => number_format($usage['prorated_old_quota']),
                                                     ]) }}</div>
                                                 @endif
-                                                @if (($usage['excess'] ?? 0) > 0)
+                                                @if (($usage['excess'] ?? 0) > 0 && ! $payPerUse)
                                                     <div>
                                                         {{ __('billing::portal.preview_usage_excess', [
                                                             'excess' => number_format($usage['excess']),
@@ -1712,14 +1736,15 @@ new class extends Component {
                                                         </div>
                                                     @endif
                                                 @endif
-                                                @if (($usage['excess'] ?? 0) > 0)
+                                                @if (($usage['excess'] ?? 0) > 0 && ! $payPerUse)
                                                     <div>
                                                         {{ __('billing::portal.preview_usage_effective', [
                                                             'quota' => number_format($usage['effective_new_quota'] ?? $usage['new'] ?? 0),
                                                         ]) }}
                                                     </div>
                                                 @endif
-                                                @if (($usage['unresolved_overage'] ?? 0) > 0)
+                                                {{-- "Will be charged" only where this change charges them. --}}
+                                                @if (($usage['unresolved_overage'] ?? 0) > 0 && ($usage['overage_total_net'] ?? 0) > 0 && empty($preview['usageOverageBelowMinimum']))
                                                     <div class="font-medium text-amber-600 dark:text-amber-400">
                                                         {{ __('billing::portal.preview_usage_overage_charge', [
                                                             'count' => number_format($usage['unresolved_overage']),
@@ -1769,6 +1794,10 @@ new class extends Component {
                             </flux:callout>
                         @elseif (($error['type'] ?? '') === 'addon_quantity_out_of_range')
                             <flux:callout variant="danger" icon="exclamation-triangle" dusk="change-refused-addon-quantity">
+                                {{ $error['message'] ?? '' }}
+                            </flux:callout>
+                        @elseif (($error['type'] ?? '') === 'plan_not_sold_in_country')
+                            <flux:callout variant="danger" icon="exclamation-triangle" dusk="change-refused-plan-country">
                                 {{ $error['message'] ?? '' }}
                             </flux:callout>
                         @elseif (($error['type'] ?? '') === 'addon_not_sold_in_country')
@@ -1896,6 +1925,11 @@ new class extends Component {
                                                 'type' => $type,
                                                 'units' => $unitsCharged,
                                                 'unit_price_net' => (int) ($u['overage_unit_price_net'] ?? 0),
+                                                'calculation' => implode(' + ', array_map(
+                                                    static fn (array $line): string => \GraystackIT\MollieBilling\Support\UsagePrice::fromLine($line)
+                                                        ->describe((int) $line['quantity']),
+                                                    (array) ($u['overage_lines'] ?? []),
+                                                )),
                                                 'gross' => $grossForType,
                                             ];
                                         }
@@ -1929,7 +1963,8 @@ new class extends Component {
 
                                         $chargedNowGross = $isSidegrade ? 0 : max(0, $chargeGross);
                                         $refundedGross = $isSidegrade ? 0 : abs($refundGross);
-                                        $totalGross = $chargedNowGross + $overageGross;
+                                        // Below the minimum the change charges no overage, so it is not due now.
+                                        $totalGross = $chargedNowGross + (empty($preview['usageOverageBelowMinimum']) ? $overageGross : 0);
                                     @endphp
 
                                     <div class="space-y-4">
@@ -2061,7 +2096,7 @@ new class extends Component {
                                                         <div class="min-w-0 flex-1">
                                                             <div class="text-zinc-600 dark:text-zinc-300 wrap-break-word">{{ __('billing::portal.invoice_line_overage', ['type' => $oline['type']]) }}</div>
                                                             <div class="mt-0.5 text-xs text-zinc-400 wrap-break-word">
-                                                                <span dusk="prorata-overage-{{ $oline['type'] }}-units">{{ $oline['units'] }}× {{ BillingMoney::format($oline['unit_price_net']) }}</span>
+                                                                <span dusk="prorata-overage-{{ $oline['type'] }}-units">{{ $oline['calculation'] }}</span>
                                                                 <span class="text-zinc-300 dark:text-zinc-600">·</span>
                                                                 @if ($overageVatRate == 0)
                                                                     {{ __('billing::portal.prorata_reverse_charge') }}
@@ -2080,6 +2115,16 @@ new class extends Component {
                                                 @if (! empty($preview['usageOverageAwaitsChargeInFlight']))
                                                     <div class="text-xs italic text-zinc-500 dark:text-zinc-400" dusk="overage-after-charge-in-flight">
                                                         {{ __('billing::portal.preview_usage_overage_after_charge_in_flight') }}
+                                                    </div>
+                                                @endif
+                                                @if (! empty($preview['usageOverageBelowMinimum']))
+                                                    <div class="text-xs italic text-zinc-500 dark:text-zinc-400" dusk="overage-below-minimum">
+                                                        {{ __('billing::portal.preview_usage_overage_below_minimum') }}
+                                                    </div>
+                                                @endif
+                                                @if (! empty($preview['usageOverageDueWithChange']))
+                                                    <div class="text-xs italic text-zinc-500 dark:text-zinc-400" dusk="overage-due-with-change">
+                                                        {{ __('billing::portal.preview_usage_overage_due_with_change') }}
                                                     </div>
                                                 @endif
                                             </div>
@@ -2129,9 +2174,11 @@ new class extends Component {
                                     // rate disagreed with the per-component rates the preview used
                                     // (the pro-rata rate comes off the invoice that paid the period).
                                     $dueNowVatRate = (float) ($preview['vatRate'] ?? 0);
-                                    $dueNowNet = $prorataCharge + $usageOverageNet;
+                                    // Below the minimum the change charges no overage, so it is not due now.
+                                    $overageDueNow = empty($preview['usageOverageBelowMinimum']);
+                                    $dueNowNet = $prorataCharge + ($overageDueNow ? $usageOverageNet : 0);
                                     $dueNowGross = (int) ($preview['prorataChargeGross'] ?? 0)
-                                        + (int) ($preview['usageOverageChargeGross'] ?? 0);
+                                        + ($overageDueNow ? (int) ($preview['usageOverageChargeGross'] ?? 0) : 0);
                                     $dueNowVat = $dueNowGross - $dueNowNet;
                                     $refundedNet = $prorataCharge > 0 ? 0 : $prorataCredit;
                                 @endphp
@@ -2173,6 +2220,16 @@ new class extends Component {
                                         @if (! empty($preview['usageOverageAwaitsChargeInFlight']))
                                             <div class="text-xs italic text-zinc-500 dark:text-zinc-400" dusk="overage-after-charge-in-flight">
                                                 {{ __('billing::portal.preview_usage_overage_after_charge_in_flight') }}
+                                            </div>
+                                        @endif
+                                        @if (! empty($preview['usageOverageBelowMinimum']))
+                                            <div class="text-xs italic text-zinc-500 dark:text-zinc-400" dusk="overage-below-minimum">
+                                                {{ __('billing::portal.preview_usage_overage_below_minimum') }}
+                                            </div>
+                                        @endif
+                                        @if (! empty($preview['usageOverageDueWithChange']))
+                                            <div class="text-xs italic text-zinc-500 dark:text-zinc-400" dusk="overage-due-with-change">
+                                                {{ __('billing::portal.preview_usage_overage_due_with_change') }}
                                             </div>
                                         @endif
                                     @endif

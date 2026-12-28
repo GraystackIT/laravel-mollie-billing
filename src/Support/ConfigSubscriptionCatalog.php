@@ -6,9 +6,12 @@ namespace GraystackIT\MollieBilling\Support;
 
 use GraystackIT\MollieBilling\Contracts\AddonCountryCatalogInterface;
 use GraystackIT\MollieBilling\Contracts\AddonQuantityCatalogInterface;
+use GraystackIT\MollieBilling\Contracts\FeatureCountryCatalogInterface;
+use GraystackIT\MollieBilling\Contracts\PlanCountryCatalogInterface;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
+use GraystackIT\MollieBilling\Contracts\UsagePricePerQuantityCatalogInterface;
 
-class ConfigSubscriptionCatalog implements AddonCountryCatalogInterface, AddonQuantityCatalogInterface, SubscriptionCatalogInterface
+class ConfigSubscriptionCatalog implements AddonCountryCatalogInterface, AddonQuantityCatalogInterface, FeatureCountryCatalogInterface, PlanCountryCatalogInterface, SubscriptionCatalogInterface, UsagePricePerQuantityCatalogInterface
 {
     public function __construct(private readonly string $configKey = 'mollie-billing-plans')
     {
@@ -43,11 +46,27 @@ class ConfigSubscriptionCatalog implements AddonCountryCatalogInterface, AddonQu
 
     public function addonCountries(string $addonCode): array
     {
+        return $this->countryList($this->addon($addonCode)['countries'] ?? []);
+    }
+
+    public function planCountries(string $planCode): array
+    {
+        return $this->countryList($this->plan($planCode)['countries'] ?? []);
+    }
+
+    public function featureCountries(string $featureKey): array
+    {
+        return $this->countryList($this->feature($featureKey)['countries'] ?? []);
+    }
+
+    /** @return array<int, string> */
+    private function countryList(mixed $countries): array
+    {
         // Entries are not filtered: a malformed one matches no country, dropping it could
         // empty the list — and an empty list means "sold everywhere".
         return array_values(array_map(
             static fn (mixed $country): string => is_string($country) ? strtoupper(trim($country)) : '',
-            (array) ($this->addon($addonCode)['countries'] ?? []),
+            (array) $countries,
         ));
     }
 
@@ -247,7 +266,36 @@ class ConfigSubscriptionCatalog implements AddonCountryCatalogInterface, AddonQu
             return null;
         }
 
+        // A price per quantity, in whole minor units per unit — rounded DOWN, so a reader
+        // that only knows this method can at worst charge too little: at 0.0001 ct each,
+        // rounding up would bill ten thousand times the price. The package itself asks
+        // UsagePrice::of(), which has the exact figure.
+        if (is_array($value)) {
+            $stated = $this->usageOveragePricePerQuantity($planCode, $interval, $usageType);
+
+            return $stated !== null ? intdiv($stated['price'], $stated['per']) : null;
+        }
+
         return (int) $value;
+    }
+
+    public function usageOveragePricePerQuantity(string $planCode, ?string $interval, string $usageType): ?array
+    {
+        if ($interval === null) {
+            return null;
+        }
+
+        $prices = (array) ($this->plan($planCode)['intervals'][$interval]['usage_overage_prices'] ?? []);
+        $value = $this->lookupCaseInsensitive($prices, $usageType);
+
+        if (! is_array($value)
+            || ! is_int($value['price'] ?? null) || $value['price'] < 0
+            || ! is_int($value['per'] ?? null) || $value['per'] < 1
+        ) {
+            return null;
+        }
+
+        return ['price' => $value['price'], 'per' => $value['per']];
     }
 
     /**

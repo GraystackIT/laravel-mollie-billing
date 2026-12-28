@@ -57,6 +57,7 @@ class StartSubscriptionCheckout
      *
      * @throws \RuntimeException if the billable already has an accessible subscription
      * @throws HiddenPlanNotSelectableException if the requested plan is hidden
+     * @throws \GraystackIT\MollieBilling\Exceptions\PlanNotSoldInCountryException if the plan is not sold in the billing country
      * @throws IntervalNotOfferedException if the plan or an addon is not sold in the requested interval
      * @throws \GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException if an addon is not sold in the billing country
      */
@@ -98,6 +99,9 @@ class StartSubscriptionCheckout
         if ($this->catalog->planIsHidden((string) $request['plan_code'])) {
             throw new HiddenPlanNotSelectableException($billable, (string) $request['plan_code']);
         }
+
+        // No exemption for a plan held before: without a running subscription this is a new sale.
+        \GraystackIT\MollieBilling\Support\PlanCountries::assertSold($this->catalog, (string) $request['plan_code'], $billable->getBillingCountry());
 
         // An interval the plan does not sell has no price, and "no price" reads as
         // 0 all the way down — which the zero-amount branch below then treats as a

@@ -13,6 +13,7 @@ use GraystackIT\MollieBilling\Services\Vat\VatCalculationService;
 use GraystackIT\MollieBilling\Support\BillingMoney;
 use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\CountryResolver;
+use GraystackIT\MollieBilling\Support\UsagePrice;
 use horstoeko\invoicesuite\InvoiceSuiteBuiltInProviders;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Lang;
@@ -436,7 +437,10 @@ class EInvoiceService
                 ? (int) $item['vat_amount'] * $sign
                 : (int) round($net * $rate / 100);
 
-            if ($net % $quantity !== 0) {
+            // A price per quantity is said in words, as on the PDF: per unit it is below a cent.
+            $pricedPerQuantity = UsagePrice::describeLine($item, $invoice->currency);
+
+            if ($pricedPerQuantity !== null || $net % $quantity !== 0) {
                 $quantity = 1;
             }
 
@@ -445,6 +449,10 @@ class EInvoiceService
 
             $label = trim((string) ($item['label'] ?? $item['kind'] ?? ''));
             $description = $item['description'] ?? $item['billing_period'] ?? null;
+
+            if ($pricedPerQuantity !== null) {
+                $description = implode(' · ', array_filter([$pricedPerQuantity, is_string($description) ? trim($description) : null]));
+            }
 
             $result[] = [
                 'name' => $label !== '' ? $label : 'Line',

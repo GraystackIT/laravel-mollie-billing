@@ -183,6 +183,8 @@ class UpdateSubscription
             $this->validator->assertPlanSelectable($billable, $dto->planCode);
         }
 
+        $this->validator->assertPlanSoldInCountry($billable, $dto->planCode);
+
         if ($applyAt === 'end_of_period') {
             // Safe to hand the caller's own dto over: `schedule()` stores its own array
             // shape, and `apply()` replays it with `apply_at=immediate` + `internal=true`,

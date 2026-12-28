@@ -6,6 +6,78 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Plans sold in certain countries only.** `countries` on a plan (`['AT', 'DE']`, ISO 3166-1
+  alpha-2) limits where it is booked, by the rules addons have had since 1.3.0: the customer's
+  `billing_country` decides, and missing or empty sells it everywhere, as before. Elsewhere it is
+  not listed in the checkout and on the plan-change page, and checkout, plan change, scheduled
+  change and the upgrade from a free plan refuse it with `PlanNotSoldInCountryException`; the
+  preview reports `plan_not_sold_in_country`. A plan already held stays, is renewed, and its
+  interval, seats and addons can still be changed.
+- `PlanCountryCatalogInterface` — a separate interface, so a catalog of your own keeps compiling;
+  without it every plan is sold everywhere. `billing:check-config` validates the codes and warns
+  about a checkout country in which no plan is sold.
+- **Features unlocked in certain countries only.** `countries` on a feature unlocks it only for
+  billables whose `billing_country` is listed, whichever plan or addon includes it; missing or empty
+  unlocks it everywhere, as before. `MollieBilling::features()`, `hasPlanFeature()`, `@planFeature`
+  and the `billing.feature` middleware follow it, and the plan and addon cards leave the feature out
+  elsewhere. The billing country of the moment decides, so a move takes effect at once.
+- `FeatureCountryCatalogInterface` for a catalog of your own, and `FeatureAccess::lockedByCountry()`.
+- **Overage prices below one cent.** `usage_overage_prices` takes `['price' => 10, 'per' => 100_000]`
+  (10 ct per 100,000 units) next to the price per unit. The line is rounded once, on its total;
+  invoices state quantity and price in the description. Charge, plan change, preview, refund of
+  units, checkout and plan page follow it. `UsagePricePerQuantityCatalogInterface` for a catalog of
+  your own, `Support\UsagePrice` to read a price.
+- **A minimum amount for charging overage.** `minimum_overage_charge_net`
+  (`BILLING_MINIMUM_OVERAGE_CHARGE_NET`, cents, default 0 = as before): below it no payment and no
+  invoice are made, and the units are paid out of the next period's quota or add up until the
+  amount is met — at the price and for the period they were used in. What is open
+  when the subscription ends, or at a change to a plan without overage for the type, is charged
+  whatever the amount.
+  `UsageOverageChargeOutcome::BelowMinimum`, preview flags `usageOverageBelowMinimum` and
+  `usageOverageDueWithChange`. Dashboard and usage page tell the customer the minimum and the amount open towards it.
+
+### Fixed
+
+- The overage price on the plan cards and the unit price on the products page name one unit in the
+  singular: "+€0.10/Token", not "/Tokens". For a type of your own set `billing::usages.<type>_unit`.
+- The plan-change preview counts what is owed for a pay-per-use type (no quota on either plan). The
+  change always charged it; the screen did not say so.
+- A refund of overage units uses each invoice line's own price where a type was billed at two.
+- Units a plan change puts back on the wallet are no longer counted as usage a second time on the
+  usage page (`plan_change_pending_overage`, `plan_change_excess_uncharged`).
+- An overage payment with many lines no longer exceeds Mollie's 1024 bytes of metadata. Its lines
+  travel without `label` and `code`, or not at all; the invoice takes them from
+  `subscription_meta.usage_overage`.
+- A plan change no longer invoices an overage line of 0.00.
+- A plan change no longer overwrites an overage charge that Mollie refused and that waits for its
+  retry. What the change itself leaves open is collected with the next debit.
+- Overage charged or put back at an interval change is dated to the period it was used in, not to the
+  new one.
+- When an overage charge at an earlier plan's price failed for good, units used since were priced like
+  it. They have the current plan's price.
+- Overage used after the last nightly pass before a cancelled subscription ends is charged when it
+  expires, or once an overage payment still on its way then has settled. It used to stay on the
+  wallet uncollected.
+
+### Upgrade notes
+
+- No migration and no breaking API change. Published translations lack these new keys:
+  `billing::exceptions.plan_not_sold_in_country`, `billing::exceptions.plan_country_unknown`,
+  `billing::checkout.no_plans_in_country` and `billing::portal.feature_not_in_country`. A published `step-plan` view lacks the notice shown
+  where no plan is sold.
+- Also new: `billing::checkout.usage_overage_per`, `billing::portal.usage_overage_price_per`,
+  `billing::portal.preview_usage_overage_below_minimum`, `billing::portal.preview_usage_overage_due_with_change`,
+  `billing::portal.overage_minimum_*` and, under `billing::portal.usage_reasons`,
+  `plan_change_pending_overage`, `plan_change_excess_uncharged` and `overage_worth_nothing`.
+- **Before you configure a price per quantity:** update published `step-plan` and `plan-change`
+  views, which would show it as the price of one unit, and check your own listeners — on such a line
+  `unit_price_net` is for `unit_price_per` units, and only `total_net` is the amount. An exhaustive
+  `match` over `UsageOverageChargeOutcome` needs the new case once a minimum is set.
+- `ActivateLocalSubscription` and access grants are the operator's decision and are not checked
+  against `countries`.
+
 ## [1.3.0] - 2026-12-25
 
 ### Added

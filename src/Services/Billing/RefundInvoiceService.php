@@ -30,6 +30,7 @@ use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\Concerns\MutatesBillingMeta;
 use GraystackIT\MollieBilling\Support\MollieCall;
 use GraystackIT\MollieBilling\Support\MollieRefusal;
+use GraystackIT\MollieBilling\Support\UsagePrice;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -598,7 +599,7 @@ class RefundInvoiceService
 
     /**
      * Refund a specific number of overage units for a single usage type.
-     * The refund amount is computed from the unit price on the invoice.
+     * The refund amount is what the invoice charged for those units.
      * The corresponding wallet units are credited back automatically.
      *
      * @throws InvalidRefundTargetException  Invoice is not an overage invoice or usage type not found.
@@ -610,12 +611,10 @@ class RefundInvoiceService
                 ->withTranslation('billing::exceptions.refund.only_overage');
         }
 
-        $this->assertRefundableUnits($invoice, [$usageType => $units]);
-
-        $unitPrice = $this->unitPriceFor($invoice, $usageType);
+        $credited = $this->assertRefundableUnits($invoice, [$usageType => $units]);
 
         return $this->refund($invoice, [
-            'amount_net' => $unitPrice * $units,
+            'amount_net' => $this->unitsNet($invoice, $usageType, $units, $credited[$usageType] ?? 0),
             'wallet_credits' => [$usageType => $units],
             'reason_code' => $reason,
             'reason_text' => $reasonText,
@@ -624,7 +623,7 @@ class RefundInvoiceService
 
     /**
      * Refund overage units across multiple usage types in a single call.
-     * The refund amount is the sum of (unit price * units) per type.
+     * The refund amount is the sum of what the invoice charged for those units, per type.
      * All corresponding wallet units are credited back automatically.
      *
      * @param  array<string,int>  $unitsPerType  Map of usage type => units to refund.
@@ -638,11 +637,11 @@ class RefundInvoiceService
                 ->withTranslation('billing::exceptions.refund.only_overage');
         }
 
-        $this->assertRefundableUnits($invoice, $unitsPerType);
+        $credited = $this->assertRefundableUnits($invoice, $unitsPerType);
 
         $amountNet = 0;
         foreach ($unitsPerType as $type => $units) {
-            $amountNet += $this->unitPriceFor($invoice, (string) $type) * (int) $units;
+            $amountNet += $this->unitsNet($invoice, (string) $type, (int) $units, $credited[(string) $type] ?? 0);
         }
 
         return $this->refund($invoice, [
@@ -664,8 +663,10 @@ class RefundInvoiceService
      * type when two types were billed at 1000 each.
      *
      * @param  array<string, int>  $unitsPerType
+     * @return array<string, int>  units already credited back, by type: reading them walks
+     *                             the customer's credit notes, so the pricing reuses them
      */
-    private function assertRefundableUnits(BillingInvoice $invoice, array $unitsPerType): void
+    private function assertRefundableUnits(BillingInvoice $invoice, array $unitsPerType): array
     {
         $billed = [];
         foreach ((array) $invoice->line_items as $item) {
@@ -692,19 +693,47 @@ class RefundInvoiceService
                 );
             }
         }
+
+        return $credited;
     }
 
-    private function unitPriceFor(BillingInvoice $invoice, string $usageType): int
+    /**
+     * What the invoice charged for the next `$units` units of a type.
+     *
+     * The difference between two running totals, not units × price: a price per quantity
+     * ({@see UsagePrice}) rounds, and several partial refunds each rounded on their own add
+     * up to more than the customer paid. This way they add up to exactly the line's total.
+     *
+     * A type can have several lines at different prices — units carried from an earlier plan
+     * beside current ones — so the running total walks them in the order they were billed.
+     *
+     * @param  int  $credited  units of the type earlier refunds gave back
+     */
+    private function unitsNet(BillingInvoice $invoice, string $usageType, int $units, int $credited): int
     {
-        foreach ((array) $invoice->line_items as $item) {
-            $type = $item['code'] ?? $item['type'] ?? null;
-            if ($type === $usageType) {
-                return (int) ($item['unit_price_net'] ?? $item['unit_price'] ?? 0);
-            }
+        $lines = array_filter(
+            (array) $invoice->line_items,
+            static fn (array $item): bool => ($item['code'] ?? $item['type'] ?? null) === $usageType,
+        );
+
+        if ($lines === []) {
+            throw (new InvalidRefundTargetException("Usage type {$usageType} not found in invoice line items."))
+                ->withTranslation('billing::exceptions.refund.usage_type_not_found', ['type' => $usageType]);
         }
 
-        throw (new InvalidRefundTargetException("Usage type {$usageType} not found in invoice line items."))
-            ->withTranslation('billing::exceptions.refund.usage_type_not_found', ['type' => $usageType]);
+        $billedFor = static function (int $count) use ($lines): int {
+            $net = 0;
+
+            foreach ($lines as $line) {
+                $fromLine = min($count, max(0, (int) ($line['quantity'] ?? 0)));
+                $net += UsagePrice::fromLine($line)->total($fromLine);
+                $count -= $fromLine;
+            }
+
+            return $net;
+        };
+
+        return $billedFor($credited + $units) - $billedFor($credited);
     }
 
     /**

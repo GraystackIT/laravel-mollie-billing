@@ -15,6 +15,7 @@ use GraystackIT\MollieBilling\Support\AddonQuantities;
 use GraystackIT\MollieBilling\Support\BillingMoney;
 use GraystackIT\MollieBilling\Support\BillingPolicy;
 use GraystackIT\MollieBilling\Support\BillingTime;
+use GraystackIT\MollieBilling\Support\OverageLines;
 use GraystackIT\MollieBilling\Support\SubscriptionAmount;
 
 class PreviewService
@@ -229,7 +230,14 @@ class PreviewService
             $errors[] = ['type' => 'addon_quantity_out_of_range', 'message' => \GraystackIT\MollieBilling\Support\ExceptionMessage::for($e)];
         }
 
-        // The same for an addon that is not sold in the customer's country.
+        // The same for a plan that is not sold in the customer's country …
+        try {
+            app(ValidateSubscriptionChange::class)->assertPlanSoldInCountry($billable, $newPlan);
+        } catch (\GraystackIT\MollieBilling\Exceptions\PlanNotSoldInCountryException $e) {
+            $errors[] = ['type' => 'plan_not_sold_in_country', 'message' => \GraystackIT\MollieBilling\Support\ExceptionMessage::for($e)];
+        }
+
+        // … and for an addon that is not.
         try {
             \GraystackIT\MollieBilling\Support\AddonCountries::assertSold($this->catalog, self::activeQuantities($newAddons), AddonQuantities::resolve(null, $currentAddons), $billable->getBillingCountry());
         } catch (\GraystackIT\MollieBilling\Exceptions\AddonNotSoldInCountryException $e) {
@@ -479,19 +487,24 @@ class PreviewService
         // Usage comparison with prorated excess calculation
         $usageChanges = [];
         $usageOverageChargeNet = 0;
+        $overageCharge = app(\GraystackIT\MollieBilling\Services\Wallet\ChargeUsageOverageDirectly::class);
+        $heldBackIsSmall = $overageCharge->heldBackIsBelowMinimum($billable);
+        $overageCannotWait = false;
 
         foreach ($this->catalog->allUsageTypes() as $usageType) {
             $rollover = $this->catalog->usageRollover($usageType);
             $currentQuota = $this->catalog->includedUsage($currentPlan, $currentInterval, $usageType);
             $newQuota = $this->catalog->includedUsage($newPlan, $newInterval, $usageType);
-            if ($currentQuota <= 0 && $newQuota <= 0) {
-                continue;
-            }
-
             $wallet = $billable instanceof \Illuminate\Database\Eloquent\Model
                 ? $billable->getWallet($usageType)
                 : null;
             $walletBalance = (int) ($wallet?->balanceInt ?? 0);
+
+            // A type without a quota on either plan has nothing to compare — unless units of
+            // it are owed: the change settles those as well.
+            if ($currentQuota <= 0 && $newQuota <= 0 && $walletBalance >= 0) {
+                continue;
+            }
 
             // Separate purchased credits from plan credits.
             $purchasedBalance = $wallet !== null ? WalletUsageService::getPurchasedBalance($wallet) : 0;
@@ -508,8 +521,9 @@ class PreviewService
             // quota alone and both run for interval-only changes — so the preview was the
             // one path that skipped the calculation, and it is the only one that has to
             // tell the customer. It quoted €0.00 for usage and the change then charged the
-            // prorated excess.
-            if ($periodStart !== null && $periodEnd !== null && $currentQuota > 0) {
+            // prorated excess. And not gated on the old quota either: without one, all that is
+            // owed is excess (see WalletPlanChangeAdjuster::adjust()).
+            if ($periodStart !== null && $periodEnd !== null) {
                 $usageProrata = BillingPolicy::computeUsageOverageForPlanChange(
                     $currentQuota,
                     $planOnlyBalance,
@@ -536,9 +550,36 @@ class PreviewService
             $effectiveNewQuota = max(0, $newQuota + $rolloverCredits + $purchasedRemaining - $excess);
             $unresolvedOverage = max(0, $excess - $newQuota - $rolloverCredits - $purchasedRemaining);
 
-            $overagePrice = (int) ($this->catalog->usageOveragePrice($currentPlan, $currentInterval, $usageType) ?? 0);
-            $overageTotalNet = $unresolvedOverage * $overagePrice;
+            $overagePrice = \GraystackIT\MollieBilling\Support\UsagePrice::of($this->catalog, $currentPlan, $currentInterval, $usageType);
+            $overageLines = [];
+
+            // Overage the new plan could not add to is due with the change — with it what
+            // earlier periods held back, at its own price. See WalletPlanChangeAdjuster::adjust().
+            // A free plan becomes a Local subscription, which runs up no overage.
+            $canAddUp = $newNet > 0 && $overageCharge->overageCanAddUp($billable, $newPlan, $newInterval, $usageType);
+
+            if (! $canAddUp && $wallet !== null) {
+                $overageLines = app(\GraystackIT\MollieBilling\Services\Wallet\WalletPlanChangeAdjuster::class)
+                    ->recordedUnitsDue($billable, $wallet, $heldBackIsSmall);
+            }
+
+            if ($overagePrice !== null && $unresolvedOverage > 0) {
+                $overageLines[] = ['quantity' => $unresolvedOverage, ...$overagePrice->toLine()];
+            }
+
+            $overageLines = array_values(array_filter(
+                OverageLines::merge($overageLines),
+                static fn (array $line): bool => $line['total_net'] > 0,
+            ));
+            $unresolvedOverage = max($unresolvedOverage, (int) array_sum(array_column($overageLines, 'quantity')));
+            $overageTotalNet = (int) array_sum(array_column($overageLines, 'total_net'));
             $usageOverageChargeNet += $overageTotalNet;
+            $overageCannotWait = $overageCannotWait || ($overageTotalNet > 0 && ! $canAddUp);
+
+            // Being collected already, or owed at no price: nothing this change does.
+            if ($currentQuota <= 0 && $newQuota <= 0 && $overageTotalNet <= 0) {
+                continue;
+            }
 
             $usageChanges[$usageType] = [
                 'current' => $currentQuota,
@@ -552,8 +593,12 @@ class PreviewService
                 'offset_by_new_plan' => min($excess, $newQuota + $rolloverCredits + $purchasedRemaining),
                 'effective_new_quota' => $effectiveNewQuota,
                 'unresolved_overage' => $unresolvedOverage,
-                'overage_unit_price_net' => $overagePrice,
+                // The price of `overage_unit_price_per` units — 1 unless priced per quantity.
+                'overage_unit_price_net' => $overagePrice?->price ?? 0,
+                'overage_unit_price_per' => $overagePrice?->per ?? 1,
                 'overage_total_net' => $overageTotalNet,
+                // What that total is made of: units held back earlier have their own price.
+                'overage_lines' => $overageLines,
             ];
         }
 
@@ -568,7 +613,7 @@ class PreviewService
                 $rate = (float) $this->vatService->calculate($country, $usageOverageChargeNet, $billable)['rate'];
 
                 $overageLineNets = array_values(array_filter(
-                    array_map(static fn (array $change): int => (int) ($change['overage_total_net'] ?? 0), $usageChanges),
+                    array_column(array_merge(...array_values(array_column($usageChanges, 'overage_lines'))), 'total_net'),
                     static fn (int $net): bool => $net > 0,
                 ));
 
@@ -583,7 +628,18 @@ class PreviewService
         // the wallet, with its price, for the next period-end sweep. Amount and price stand;
         // the screen has to say it is collected then, not with the change (decision 8).
         $usageOverageAwaitsChargeInFlight = $usageOverageChargeNet > 0
-            && app(\GraystackIT\MollieBilling\Services\Wallet\ChargeUsageOverageDirectly::class)->chargeIsInFlight($billable);
+            && $overageCharge->slotIsTaken($billable);
+
+        // Too small to be worth a payment (`minimum_overage_charge_net`): the change leaves the
+        // units on the wallet instead. A standing debt is collected together with the change
+        // and lifts the charge over the minimum, exactly as `handleExplicit()` decides it.
+        $overageIsSmall = ! $usageOverageAwaitsChargeInFlight
+            && $overageCharge->isBelowMinimum($usageOverageChargeNet)
+            && $overageCharge->deferredDebtLines($billable) === [];
+        $usageOverageBelowMinimum = $overageIsSmall && ! $overageCannotWait;
+        // Charged although it is that small. The customer has read that overage is debited from
+        // the minimum on, so the screen says why.
+        $usageOverageDueWithChange = $overageIsSmall && $overageCannotWait;
 
         // Seat comparison
         $currentIncludedSeats = $currentPlan !== '' ? $this->catalog->includedSeats($currentPlan) : 0;
@@ -632,6 +688,8 @@ class PreviewService
             'usageOverageChargeNet' => $usageOverageChargeNet,
             'usageOverageChargeGross' => $usageOverageChargeGross,
             'usageOverageAwaitsChargeInFlight' => $usageOverageAwaitsChargeInFlight,
+            'usageOverageBelowMinimum' => $usageOverageBelowMinimum,
+            'usageOverageDueWithChange' => $usageOverageDueWithChange,
             'usageOverageRequiresMandate' => $usageOverageRequiresMandate,
             'couponDiscountNet' => $couponDiscountNet,
             'vatRate' => $vat['rate'],

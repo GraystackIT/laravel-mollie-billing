@@ -752,7 +752,8 @@ new class extends Component {
                     ? $this->dueNowFor($billable, $code, false, $chosenQuantity)
                     : $this->dueNowFor($billable, $code, $isActive),
                 // Only what a customer should read; a hidden feature code still unlocks.
-                'features' => $catalog->visibleAddonFeatures($code),
+                // One not unlocked in the customer's country is not promised.
+                'features' => \GraystackIT\MollieBilling\Support\FeatureCountries::unlocked($catalog, $catalog->visibleAddonFeatures($code), $billable?->getBillingCountry()),
                 'isActive' => in_array($code, $activeAddons, true),
                 'isAllowed' => $allowed,
             ];

@@ -39,7 +39,11 @@
     $quotaPriceClass = 'shrink-0 text-xs tabular-nums text-zinc-500 dark:text-zinc-400';
 @endphp
 
-@if ($planCount === 1)
+@if ($planCount === 0)
+    <flux:callout variant="warning" icon="exclamation-triangle" dusk="no-plans-in-country">
+        {{ __('billing::checkout.no_plans_in_country', ['country' => $this->countries()[$billing_country] ?? $billing_country]) }}
+    </flux:callout>
+@elseif ($planCount === 1)
     @php
         $code         = array_key_first($plans);
         $plan         = $plans[$code];
@@ -90,11 +94,11 @@
                         @endif
                     </div>
 
-                    @foreach ($planUsages as $usage)
+                    @foreach ($planUsages as $usageType => $usage)
                         <div class="{{ $quotaRowClass }}">
                             <span>{{ __('billing::checkout.usage_included', ['count' => number_format($usage['included']), 'type' => $usage['label']]) }}</span>
                             @if (($usage['overage_price'] ?? 0) > 0)
-                                <span class="{{ $quotaPriceClass }}" title="{{ __('billing::checkout.usage_overage', ['currency' => $currencySymbol, 'price' => $moneyNumber($priceFormatter($usage['overage_price'])), 'type' => $usage['label']]) }}"><x-mollie-billing::price-details :net="$usage['overage_price']" :show-both="$showNetAndGross" :net-label="__('billing::checkout.quota_extra_price', ['currency' => $currencySymbol, 'price' => $moneyNumber($usage['overage_price']), 'unit' => $usage['label']])">{{ __('billing::checkout.quota_extra_price', ['currency' => $currencySymbol, 'price' => $moneyNumber($priceFormatter($usage['overage_price'])), 'unit' => $usage['label']]) }}</x-mollie-billing::price-details></span>
+                                <span class="{{ $quotaPriceClass }}" title="{{ __(($usage['overage_per'] ?? 1) > 1 ? 'billing::checkout.usage_overage_per' : 'billing::checkout.usage_overage', ['currency' => $currencySymbol, 'price' => $moneyNumber($priceFormatter($usage['overage_price'])), 'type' => ($usage['overage_unit'] ?? \GraystackIT\MollieBilling\Support\UsagePrice::unitLabel((string) $usageType, $usage['label']))]) }}"><x-mollie-billing::price-details :net="$usage['overage_price']" :show-both="$showNetAndGross" :net-label="__('billing::checkout.quota_extra_price', ['currency' => $currencySymbol, 'price' => $moneyNumber($usage['overage_price']), 'unit' => ($usage['overage_unit'] ?? \GraystackIT\MollieBilling\Support\UsagePrice::unitLabel((string) $usageType, $usage['label']))])">{{ __('billing::checkout.quota_extra_price', ['currency' => $currencySymbol, 'price' => $moneyNumber($priceFormatter($usage['overage_price'])), 'unit' => ($usage['overage_unit'] ?? \GraystackIT\MollieBilling\Support\UsagePrice::unitLabel((string) $usageType, $usage['label']))]) }}</x-mollie-billing::price-details></span>
                             @endif
                         </div>
                     @endforeach
@@ -212,11 +216,11 @@
                             @endif
                         </div>
 
-                        @foreach ($planUsages as $usage)
+                        @foreach ($planUsages as $usageType => $usage)
                             <div class="{{ $quotaRowClass }}">
                                 <span>{{ __('billing::checkout.usage_included', ['count' => number_format($usage['included']), 'type' => $usage['label']]) }}</span>
                                 @if (($usage['overage_price'] ?? 0) > 0)
-                                    <span class="{{ $quotaPriceClass }}" title="{{ __('billing::checkout.usage_overage', ['currency' => $currencySymbol, 'price' => $moneyNumber($priceFormatter($usage['overage_price'])), 'type' => $usage['label']]) }}"><x-mollie-billing::price-details :net="$usage['overage_price']" :show-both="$showNetAndGross" :net-label="__('billing::checkout.quota_extra_price', ['currency' => $currencySymbol, 'price' => $moneyNumber($usage['overage_price']), 'unit' => $usage['label']])">{{ __('billing::checkout.quota_extra_price', ['currency' => $currencySymbol, 'price' => $moneyNumber($priceFormatter($usage['overage_price'])), 'unit' => $usage['label']]) }}</x-mollie-billing::price-details></span>
+                                    <span class="{{ $quotaPriceClass }}" title="{{ __(($usage['overage_per'] ?? 1) > 1 ? 'billing::checkout.usage_overage_per' : 'billing::checkout.usage_overage', ['currency' => $currencySymbol, 'price' => $moneyNumber($priceFormatter($usage['overage_price'])), 'type' => ($usage['overage_unit'] ?? \GraystackIT\MollieBilling\Support\UsagePrice::unitLabel((string) $usageType, $usage['label']))]) }}"><x-mollie-billing::price-details :net="$usage['overage_price']" :show-both="$showNetAndGross" :net-label="__('billing::checkout.quota_extra_price', ['currency' => $currencySymbol, 'price' => $moneyNumber($usage['overage_price']), 'unit' => ($usage['overage_unit'] ?? \GraystackIT\MollieBilling\Support\UsagePrice::unitLabel((string) $usageType, $usage['label']))])">{{ __('billing::checkout.quota_extra_price', ['currency' => $currencySymbol, 'price' => $moneyNumber($priceFormatter($usage['overage_price'])), 'unit' => ($usage['overage_unit'] ?? \GraystackIT\MollieBilling\Support\UsagePrice::unitLabel((string) $usageType, $usage['label']))]) }}</x-mollie-billing::price-details></span>
                                 @endif
                             </div>
                         @endforeach

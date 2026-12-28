@@ -9,9 +9,11 @@ use GraystackIT\MollieBilling\Contracts\Billable;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 use GraystackIT\MollieBilling\Enums\SubscriptionInterval;
 use GraystackIT\MollieBilling\Enums\SubscriptionStatus;
+use GraystackIT\MollieBilling\Support\UsagePrice;
 use GraystackIT\MollieBilling\Support\BillingPolicy;
 use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\MollieRefusal;
+use GraystackIT\MollieBilling\Support\OverageLines;
 use GraystackIT\MollieBilling\Support\TrialQuota;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Log;
@@ -109,6 +111,16 @@ class WalletPlanChangeAdjuster
             : 0;
         $regrantedTrialQuota = [];
 
+        // The period the excess was used in. The caller may have started the new one already,
+        // so it cannot be read off the billable when the line is charged or put back.
+        $usedIn = OverageLines::periodOf([
+            'period_start' => $periodStart?->toIso8601String(),
+            'period_end' => $periodEnd?->toIso8601String(),
+        ]);
+
+        // Decided over all wallets before the first of them is touched.
+        $heldBackIsSmall = $this->overageService->heldBackIsBelowMinimum($billable);
+
         foreach ($billable->wallets()->get() as $wallet) {
             $slug = (string) $wallet->slug;
             $rollover = $this->catalog->usageRollover($slug);
@@ -147,6 +159,28 @@ class WalletPlanChangeAdjuster
             // charged — see carriedDebtUnits().
             $pendingOverage = $this->carriedDebtUnits($billable, $wallet);
 
+            // On a plan that has no overage for this type nothing can bring an amount up to
+            // the minimum any more, and left on the wallet it would refuse the customer all
+            // usage until the quota had paid it off. So it is due with the change, whatever
+            // the minimum — the excess below, and what earlier periods held back. Noted on
+            // the line, because a caller may charge before it has switched the plan.
+            $dueNow = $this->overageService->overageCanAddUp($billable, $newPlan, $newInterval, $slug)
+                ? []
+                : [ChargeUsageOverageDirectly::DUE_NOW_KEY => true];
+
+            // Units an earlier period held back leave the wallet here and become lines of
+            // their own, at the price and for the period they were recorded with. They are
+            // still not counted as excess below.
+            $heldBackDue = 0;
+            $lines = [];
+
+            foreach ($dueNow === [] ? [] : $this->recordedUnitsDue($billable, $wallet, $heldBackIsSmall) as $entry) {
+                $heldBackDue += $entry['quantity'];
+                $lines[] = $this->overageLine($slug, $entry['quantity'], UsagePrice::fromLine($entry))
+                    + OverageLines::periodOf($entry)
+                    + $dueNow;
+            }
+
             // Not gated on the old plan including any of this type. A usage type may be
             // priced without an included quota at all — every unit is billed and the wallet
             // only ever goes negative — and that shape computed no excess, so the rebalance
@@ -175,28 +209,13 @@ class WalletPlanChangeAdjuster
                 $unresolvedOverage = abs($targetBalance);
                 $targetBalance = 0;
 
-                $overagePrice = (int) ($this->catalog->usageOveragePrice($oldPlan, $oldInterval, $slug) ?? 0);
-                if ($overagePrice > 0) {
-                    $overageLineItems[] = [
-                        'kind' => 'overage',
-                        'code' => $slug,
-                        'type' => $slug,
-                        // The wallet is clamped to 0 right here, so these units are already
-                        // accounted for — the customer is paying for consumption that has
-                        // happened, not buying capacity. `settleOverageWallets()` credits
-                        // `quantity` back for a period-end charge, where the balance is still
-                        // negative and needs clearing; doing that here would land the credit
-                        // on 0 and hand out free units (permanently, for a rollover type).
-                        'settles_wallet' => false,
-                        'label' => (string) __('billing::portal.invoice_line_overage', [
-                            'type' => $this->catalog->usageTypeName($slug),
-                        ]),
-                        'quantity' => $unresolvedOverage,
-                        'unit_price_net' => $overagePrice,
-                        'total_net' => $unresolvedOverage * $overagePrice,
-                    ];
+                $overagePrice = UsagePrice::of($this->catalog, $oldPlan, $oldInterval, $slug);
+                if ($overagePrice !== null) {
+                    $lines[] = $this->overageLine($slug, $unresolvedOverage, $overagePrice) + $usedIn + $dueNow;
                 }
             }
+
+            array_push($overageLineItems, ...OverageLines::merge($lines));
 
             if ($balance > 0) {
                 $wallet->forceWithdraw($balance, ['type' => $slug, 'reason' => 'plan_change_reset']);
@@ -206,7 +225,7 @@ class WalletPlanChangeAdjuster
 
             // The in-flight charge's debt is carried into the new period rather than
             // forgiven — see `$pendingOverage` above.
-            $finalBalance = $targetBalance - $pendingOverage;
+            $finalBalance = $targetBalance - ($pendingOverage - $heldBackDue);
 
             if ($finalBalance > 0) {
                 $wallet->deposit($finalBalance, ['type' => $slug, 'reason' => 'plan_change_credit']);
@@ -263,6 +282,31 @@ class WalletPlanChangeAdjuster
     }
 
     /**
+     * A line for units the rebalance has taken off the wallet.
+     *
+     * The wallet is clamped to 0 in the same breath, so these units are already accounted for
+     * — the customer is paying for consumption that has happened, not buying capacity.
+     * `settleOverageWallets()` credits `quantity` back for a period-end charge, where the
+     * balance is still negative and needs clearing; doing that here would land the credit on 0
+     * and hand out free units (permanently, for a rollover type). Hence `settles_wallet`.
+     *
+     * @return array<string, mixed>
+     */
+    private function overageLine(string $usageType, int $quantity, UsagePrice $price): array
+    {
+        return [
+            'kind' => 'overage',
+            'code' => $usageType,
+            'type' => $usageType,
+            'settles_wallet' => false,
+            'label' => $this->overageService->overageLabel($usageType),
+            'quantity' => $quantity,
+            ...$price->toLine(),
+            'total_net' => $price->total($quantity),
+        ];
+    }
+
+    /**
      * Charge the overage `adjust()` could not resolve against the new plan's quota.
      *
      * Split out so a caller that rebalances inside a transaction can commit first: this
@@ -279,6 +323,21 @@ class WalletPlanChangeAdjuster
             return;
         }
 
+        // A price per quantity can bring a few units to nothing. They are not invoiced as a
+        // 0.00 line beside the others: they go back on the wallet, with their price — unless
+        // the new plan lets nothing join them, so that they would only ever be in the way.
+        $worthNothing = array_filter($overageLineItems, static fn (array $line): bool => (int) ($line['total_net'] ?? 0) <= 0);
+        $this->restoreUnchargedExcess(
+            $billable,
+            array_filter($worthNothing, static fn (array $line): bool => empty($line[ChargeUsageOverageDirectly::DUE_NOW_KEY])),
+            'comes_to_nothing',
+        );
+        $overageLineItems = array_diff_key($overageLineItems, $worthNothing);
+
+        if ($overageLineItems === []) {
+            return;
+        }
+
         if (! $billable->hasMollieMandate()) {
             $this->restoreUnchargedExcess($billable, $overageLineItems, 'no_mandate');
 
@@ -290,7 +349,7 @@ class WalletPlanChangeAdjuster
         // line items and marks the charge pending, which is what makes a
         // declined payment recoverable via ChargeUsageOverageDirectly::retry().
         try {
-            $result = $this->overageService->handleExplicit($billable, $overageLineItems);
+            $result = $this->overageService->handleExplicit($billable, array_values($overageLineItems));
         } catch (\Throwable $e) {
             // Restoring the excess assumes the charge did not happen. After a throw that is not
             // known: `charge()` posts the payment before it can store the id, so a read timeout
@@ -334,7 +393,10 @@ class WalletPlanChangeAdjuster
         }
 
         if (! $result->wasCharged()) {
-            Log::warning('Plan-change overage was not charged', [
+            // Too little to be worth a payment is an ordinary outcome, not one to look into.
+            $level = $result->outcome === UsageOverageChargeOutcome::BelowMinimum ? 'info' : 'warning';
+
+            Log::log($level, 'Plan-change overage was not charged', [
                 'billable_id' => $billable->getKey(),
                 'outcome' => $result->outcome->value,
                 'line_items' => $overageLineItems,
@@ -392,10 +454,14 @@ class WalletPlanChangeAdjuster
 
             // With the price they were quoted at. The wallet only holds units, and the next
             // sweep prices a bare negative balance from the plan the billable is on *then*
-            // — the new one. These were consumed on the old one.
-            WalletUsageService::addDeferredOverage($wallet, $quantity, (int) ($line['unit_price_net'] ?? 0));
+            // — the new one. These were consumed on the old one. The same for the period.
+            $price = UsagePrice::fromLine($line);
+            $period = ! empty($line['period_start']) && ! empty($line['period_end'])
+                ? ['periodStart' => (string) $line['period_start'], 'periodEnd' => (string) $line['period_end']]
+                : ChargeUsageOverageDirectly::currentUsagePeriod($billable);
+            WalletUsageService::addDeferredOverage($wallet, $quantity, $price->price, $price->per, ...$period);
 
-            $restored[$type] = $quantity;
+            $restored[$type] = ($restored[$type] ?? 0) + $quantity;
         }
 
         if ($restored !== []) {
@@ -444,6 +510,37 @@ class WalletPlanChangeAdjuster
     }
 
     /**
+     * The recorded units a change to a plan without overage for their type has to settle, as
+     * nothing could join them there: all of them while they are held back for the minimum, and
+     * always those that come to nothing. Never what a pending charge already lists.
+     *
+     * The preview asks the same question.
+     *
+     * @param  bool  $heldBackIsSmall  see {@see ChargeUsageOverageDirectly::heldBackIsBelowMinimum()}
+     * @return list<array{quantity:int, unit_price_net:int, unit_price_per?:int, period_start?:string, period_end?:string}>
+     */
+    public function recordedUnitsDue(Billable $billable, \Bavix\Wallet\Models\Wallet $wallet, bool $heldBackIsSmall): array
+    {
+        $due = [];
+
+        foreach (WalletUsageService::getDeferredOverage($wallet) as $entry) {
+            $price = UsagePrice::fromLine($entry);
+
+            foreach ($this->pendingWalletLines($billable, (string) $wallet->slug) as $line) {
+                if (UsagePrice::fromLine($line)->equals($price)) {
+                    $entry['quantity'] -= OverageLines::recordedUnits($line);
+                }
+            }
+
+            if ($entry['quantity'] > 0 && ($heldBackIsSmall || $price->total($entry['quantity']) === 0)) {
+                $due[] = $entry;
+            }
+        }
+
+        return $due;
+    }
+
+    /**
      * Units of `$usageType` an in-flight period-end overage charge is already collecting.
      *
      * Only a `pending` snapshot counts, and only lines that settle the wallet: a
@@ -452,35 +549,27 @@ class WalletPlanChangeAdjuster
      */
     private function pendingOverageQuantityFor(Billable $billable, string $usageType, bool $deferredOnly = false): int
     {
+        return (int) array_sum(array_map(
+            static fn (array $line): int => $deferredOnly ? OverageLines::recordedUnits($line) : max(0, (int) ($line['quantity'] ?? 0)),
+            $this->pendingWalletLines($billable, $usageType),
+        ));
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function pendingWalletLines(Billable $billable, string $usageType): array
+    {
         $meta = $billable->getBillingSubscriptionMeta();
 
         if (($meta['usage_overage_status'] ?? null) !== ChargeUsageOverageDirectly::STATUS_PENDING) {
-            return 0;
+            return [];
         }
 
-        $snapshot = (array) ($meta[ChargeUsageOverageDirectly::META_KEY] ?? []);
-        $lines = (array) ($snapshot['line_items'] ?? []);
-        $total = 0;
-
-        foreach ($lines as $line) {
-            if (! is_array($line) || ($line['settles_wallet'] ?? true) === false) {
-                continue;
-            }
-
-            if ($deferredOnly && ($line['deferred_price'] ?? false) !== true) {
-                continue;
-            }
-
-            $type = (string) ($line['type'] ?? $line['code'] ?? '');
-
-            if (strcasecmp($type, $usageType) !== 0) {
-                continue;
-            }
-
-            $total += max(0, (int) ($line['quantity'] ?? 0));
-        }
-
-        return $total;
+        return array_values(array_filter(
+            (array) (((array) ($meta[ChargeUsageOverageDirectly::META_KEY] ?? []))['line_items'] ?? []),
+            static fn (mixed $line): bool => is_array($line)
+                && ($line['settles_wallet'] ?? true) !== false
+                && strcasecmp((string) ($line['type'] ?? $line['code'] ?? ''), $usageType) === 0,
+        ));
     }
 
     /**

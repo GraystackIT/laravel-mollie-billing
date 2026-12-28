@@ -66,7 +66,8 @@ Phase 1 — User initiates upgrade (UpdateSubscription::update(), synchronous)
   Under the cache lock billing:subscription-change:{id}; no Mollie call inside a transaction.
   1. Build SubscriptionChangeContext (compute seats, addons, prorata, etc.)
   2. ValidateSubscriptionChange::validate()
-     - Target plan: throw HiddenPlanNotSelectableException for hidden plans
+     - Target plan: throw HiddenPlanNotSelectableException for hidden plans,
+       PlanNotSoldInCountryException where it is not sold (not judged again in phase 2)
      - Seats: auto-derive or throw SeatDowngradeRequiredException
      - Addons: strip incompatible
      - Mollie readiness: mandate, subscription ID, no pending change
@@ -788,6 +789,7 @@ Plan definitions, pricing, quotas, and addon compatibility all come from `Subscr
 | Local → Mollie via `UpdateSubscription` (no UI) | Throws `LocalSubscriptionUpgradeRequiresMolliePathException`. Use `UpgradeLocalToMollie` instead. |
 | Paid extras on a Local subscription | Throws `LocalSubscriptionDoesNotSupportPaidExtrasException`. UI surfaces this as a callout that links to the plan-change page. |
 | Change onto a plan marked `hidden` | Throws `HiddenPlanNotSelectableException` — for immediate *and* scheduled (`apply_at => end_of_period`) changes, the latter before anything is stored. Staying on a hidden plan and changing interval within it are allowed. Deliberate programmatic moves pass a typed `SubscriptionUpdateRequest` with `allowHiddenPlan: true` — array payloads cannot enable the override. See [Hidden plans](configuration.md#hidden-plans). |
+| Change onto a plan not sold in the customer's `billing_country` | Throws `PlanNotSoldInCountryException`, immediately and when scheduled; a scheduled change is judged again when it is due. Staying on the plan and changing interval within it are allowed. See [Plans sold in certain countries only](configuration.md#plans-sold-in-certain-countries-only). |
 | Second plan change while one is pending | `InvalidSubscriptionStateException` thrown. |
 
 ## Transaction boundaries

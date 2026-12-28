@@ -19,8 +19,13 @@ class RequirePlanFeature
             return $next($request);
         }
 
+        // Included, but not in this country: sending them to an upgrade would be wrong.
+        $reason = $billable !== null && MollieBilling::features()->lockedByCountry($billable, $features)
+            ? __('billing::portal.feature_not_in_country')
+            : __('billing::portal.upgrade_required');
+
         if ($request->expectsJson()) {
-            return response()->json(['message' => __('billing::portal.upgrade_required')], 403);
+            return response()->json(['message' => $reason], 403);
         }
 
         $urlParams = MollieBilling::resolveUrlParameters($billable);
@@ -28,6 +33,6 @@ class RequirePlanFeature
         // One key, and a sentence rather than a slug: `billing.status` was read by nothing,
         // so the customer was bounced to the dashboard without being told why.
         return redirect()->route(BillingRoute::name('index'), $urlParams)
-            ->with('billing_status', __('billing::portal.upgrade_required'));
+            ->with('billing_status', $reason);
     }
 }

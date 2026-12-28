@@ -362,6 +362,17 @@ return [
         ],
         'no_browser' => 'Only applies to a remote (S3) disk, which the browser suite does not have: its disk is local and streams the file. The signature itself — X-Amz-Expires = the configured minutes — is checked against a real S3 adapter in RemoteDiskSignedUrlTest, and against a real S3 server (200 inside the window, 403 after it) in RemoteDiskLiveS3Test (`composer test:s3`).',
     ],
+    'config:minimum_overage_charge_net' => [
+        'feature' => [
+            'tests/Feature/Wallet/SubCentOverageTest.php::charges nothing below the minimum and everything from it',
+            'tests/Feature/Wallet/SubCentOverageTest.php::carries what stayed below the minimum into the next period',
+        ],
+        'browser' => [
+            'tests/Browser/OveragePriceAndMinimumTest.php::test_an_excess_below_the_minimum_is_shown_as_not_due_now',
+            'tests/Browser/OveragePriceAndMinimumTest.php::test_the_dashboard_and_the_usage_page_name_the_minimum',
+            'tests/Browser/OveragePriceAndMinimumTest.php::test_pay_per_use_units_are_shown_without_a_quota_and_due_where_the_new_plan_has_no_overage',
+        ],
+    ],
     'config:allow_overage_default' => [
         'feature' => [
             'tests/Feature/Config/OperationsConfigKeysTest.php::allow_overage_default — decides for a billable that has not chosen for itself',

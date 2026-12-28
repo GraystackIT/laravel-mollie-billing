@@ -240,6 +240,13 @@ return [
     // Default for Billable::allowsBillingOverage() — overridable per billable.
     'allow_overage_default' => env('BILLING_ALLOW_OVERAGE', true),
 
+    // Overage below this net amount (minor units, 500 = 5.00) is not charged: no payment
+    // and no invoice for a few cents. The units stay on the wallet, are paid out of the
+    // next period's quota as far as it reaches, and what is left adds up until the amount
+    // is met. What is open when the subscription ends is charged whatever the amount.
+    // 0 charges every amount.
+    'minimum_overage_charge_net' => env('BILLING_MINIMUM_OVERAGE_CHARGE_NET', 0),
+
     // Controls how plan changes are applied. Note the values are the snake_case
     // backing values, not the enum case names:
     // immediate      — always applied immediately (with prorata billing)

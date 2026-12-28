@@ -61,6 +61,7 @@ return [
     'extra_seat_cost' => ':currency:price per extra seat',
     'usage_included' => ':count :type incl.',
     'usage_overage' => ':currency:price per extra :type',
+    'usage_overage_per' => ':currency:price per extra :type',
     'usage_unlimited' => 'Unlimited :type',
     'quota_extra_price' => '+:currency:price/:unit',
     'seat_unit' => 'seat',
@@ -112,6 +113,7 @@ return [
 
     'coupon_trial_days_added' => '+:days days of trial (:code)',
 
+    'no_plans_in_country' => 'We do not currently offer a plan in :country.',
     'interval_not_offered' => 'This plan is not available on the selected billing interval.',
 
     // Coupon errors

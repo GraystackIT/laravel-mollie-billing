@@ -10,6 +10,7 @@ use GraystackIT\MollieBilling\Casts\UtcDatetime;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
 use GraystackIT\MollieBilling\MollieBilling;
 use GraystackIT\MollieBilling\Exceptions\InvalidSubscriptionStateException;
+use GraystackIT\MollieBilling\Support\UsagePrice;
 use GraystackIT\MollieBilling\Support\BillingAuditEntry;
 use GraystackIT\MollieBilling\Support\BillingMoney;
 use GraystackIT\MollieBilling\Support\BillingRoute;
@@ -663,7 +664,7 @@ trait HasBilling
             && ! $this->isLocalBillingSubscription()
             && $this->hasMollieMandate()
             && $this->allowsBillingOverage()
-            && ($this->billingOveragePrice($type) ?? 0) > 0;
+            && UsagePrice::forBillable($this, $type) !== null;
     }
 
     public function hasBillingQuotaLeft(string $type): bool

@@ -195,6 +195,7 @@ class CheckConfigCommand extends Command
         $this->validateScheduleTimes($scope);
         $this->validateCurrencySymbol($scope, $currency);
         $this->validateUsageThreshold($scope);
+        $this->validateMinimumOverageCharge($scope);
         $this->validateIpBlock($scope, $driver);
         $this->validateLegacyRolloverKeys($scope);
         $this->validateAudit($scope);
@@ -849,6 +850,17 @@ class CheckConfigCommand extends Command
         }
     }
 
+    private function validateMinimumOverageCharge(string $scope): void
+    {
+        $minimum = config('mollie-billing.minimum_overage_charge_net', 0);
+
+        // An env value arrives as a string; anything that is not a whole number would be
+        // cast to one silently ("5,00" → 5 cents).
+        if (filter_var($minimum, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]) === false) {
+            $this->addError($scope, 'minimum_overage_charge_net must be a non-negative integer in minor units (500 = 5.00).');
+        }
+    }
+
     private function validateUsageThreshold(string $scope): void
     {
         $threshold = config('mollie-billing.usage_threshold_percent', 80);
@@ -880,6 +892,10 @@ class CheckConfigCommand extends Command
             if (is_array($feature) && array_key_exists('visible', $feature) && ! is_bool($feature['visible'])) {
                 $this->addError($scope, "features.{$key}.visible must be a boolean (true or false), got ".get_debug_type($feature['visible']).'.');
             }
+
+            if (is_array($feature)) {
+                $this->validateCountries($scope, "features.{$key}", $feature['countries'] ?? null, 'feature');
+            }
         }
 
         $featureKeys = array_keys($features);
@@ -887,6 +903,7 @@ class CheckConfigCommand extends Command
         $groupKeys = array_keys($productGroups);
 
         $this->validatePlans($scope, $plans, $featureKeys, $addonKeys);
+        $this->warnAboutCountriesWithoutPlan($scope, $plans);
         $this->validateAddons($scope, $addons, $featureKeys);
         $this->warnAboutUnreachableAddonSeatPrices($scope, $plans, $addons);
         $this->validateCapacities($scope, $plans, $addons, (array) config('mollie-billing-plans.capacities', []));
@@ -965,7 +982,7 @@ class CheckConfigCommand extends Command
                 foreach ($prices as $priceType => $price) {
                     // `false` / `null` declare no overage, and a price of 0 charges nothing:
                     // in neither case does the customer pay for what the card leaves out.
-                    if (strcasecmp((string) $priceType, $type) !== 0 || $price === false || $price === null || (is_numeric($price) && (int) $price <= 0)) {
+                    if (strcasecmp((string) $priceType, $type) !== 0 || $price === false || $price === null || (is_numeric($price) && (int) $price <= 0) || (is_array($price) && (int) ($price['price'] ?? 0) <= 0)) {
                         continue;
                     }
 
@@ -1000,6 +1017,8 @@ class CheckConfigCommand extends Command
             if (array_key_exists('hidden', $plan) && ! is_bool($plan['hidden'])) {
                 $this->addError($scope, "{$where}.hidden must be a boolean.");
             }
+
+            $this->validateCountries($scope, $where, $plan['countries'] ?? null, 'plan');
 
             // Absent is fine, malformed is not. `tier` is the consuming app's own plan
             // rank — nothing in the package reads it, and up/downgrade is derived from the
@@ -1193,8 +1212,15 @@ class CheckConfigCommand extends Command
             if ($price === false) {
                 continue;
             }
+            if (is_array($price)) {
+                if (! is_int($price['price'] ?? null) || $price['price'] < 0 || ! is_int($price['per'] ?? null) || $price['per'] < 1) {
+                    $this->addError($scope, "{$base}.usage_overage_prices.{$type} must state `price` (non-negative integer, minor units) and `per` (positive integer, units), e.g. ['price' => 10, 'per' => 100_000]. As it is, this quota has no overage.");
+                }
+
+                continue;
+            }
             if (! is_int($price) || $price < 0) {
-                $this->addError($scope, "{$base}.usage_overage_prices.{$type} must be a non-negative integer, or `false` to declare that this quota has no overage.");
+                $this->addError($scope, "{$base}.usage_overage_prices.{$type} must be a non-negative integer, or `false` to declare that this quota has no overage. A price below one minor unit is stated for a quantity: ['price' => 10, 'per' => 100_000].");
             }
         }
 
@@ -1262,7 +1288,7 @@ class CheckConfigCommand extends Command
                 }
             }
 
-            $this->validateAddonCountries($scope, $where, $addon['countries'] ?? null);
+            $this->validateCountries($scope, $where, $addon['countries'] ?? null, 'addon');
 
             $intervals = (array) ($addon['intervals'] ?? []);
             if ($intervals === []) {
@@ -1303,18 +1329,19 @@ class CheckConfigCommand extends Command
     }
 
     /**
-     * The countries an addon is sold in: a list of ISO codes, missing or empty for "all".
+     * The countries a plan or an addon is sold in, or a feature unlocked in: a list of ISO
+     * codes, missing or empty for "all".
      *
-     * A malformed entry matches no country, so the addon would silently not be sold there.
+     * A malformed entry matches no country, so it would silently be missing there.
      */
-    private function validateAddonCountries(string $scope, string $where, mixed $countries): void
+    private function validateCountries(string $scope, string $where, mixed $countries, string $what): void
     {
         if ($countries === null) {
             return;
         }
 
         if (! is_array($countries)) {
-            $this->addError($scope, "{$where}.countries must be a list of uppercase ISO-3166-1 alpha-2 codes (empty = sold everywhere).");
+            $this->addError($scope, "{$where}.countries must be a list of uppercase ISO-3166-1 alpha-2 codes (empty = everywhere).");
 
             return;
         }
@@ -1325,8 +1352,44 @@ class CheckConfigCommand extends Command
             if (! is_string($iso) || ! preg_match('/^[A-Z]{2}$/', $iso)) {
                 $this->addError($scope, "{$where}.countries entries must be uppercase ISO-3166-1 alpha-2 codes; got [".var_export($iso, true).'].');
             } elseif (! isset($billable[CountryResolver::isoFromVatPrefix($iso)])) {
-                $this->addWarning($scope, "{$where}.countries lists [{$iso}], which the checkout does not offer as a billing country — nobody there can book the addon.");
+                $this->addWarning($scope, "{$where}.countries lists [{$iso}], which the checkout does not offer as a billing country — so the {$what} is never available there.");
             }
+        }
+    }
+
+    /**
+     * A country the checkout offers and no visible plan is sold in: a customer there fills in
+     * their address and is then shown an empty plan step.
+     *
+     * @param  array<string, mixed>  $plans
+     */
+    private function warnAboutCountriesWithoutPlan(string $scope, array $plans): void
+    {
+        $sold = [];
+
+        foreach ($this->visiblePlanCodes($plans) as $code) {
+            $countries = is_array($plans[$code]) ? ($plans[$code]['countries'] ?? []) : [];
+
+            // Sold everywhere, or malformed and reported as that.
+            if (! is_array($countries) || $countries === []) {
+                return;
+            }
+
+            array_push($sold, ...array_values(array_filter($countries, 'is_string')));
+        }
+
+        // No visible plan at all is an error of its own.
+        if ($this->visiblePlanCodes($plans) === []) {
+            return;
+        }
+
+        $without = array_filter(
+            array_map('strval', array_keys(CountryResolver::resolve())),
+            static fn (string $iso): bool => $sold === [] || ! CountryResolver::listCovers($sold, $iso),
+        );
+
+        if ($without !== []) {
+            $this->addWarning($scope, 'no visible plan is sold in ['.implode(', ', $without).'], which the checkout offers as a billing country — customers there find nothing to book. Exclude them in `checkout_countries`, or sell a plan there.');
         }
     }
 

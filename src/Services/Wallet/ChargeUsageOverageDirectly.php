@@ -20,6 +20,8 @@ use Mollie\Api\Http\Data\Money;
 use Mollie\Api\Http\Requests\CreatePaymentRequest;
 use GraystackIT\MollieBilling\Support\MollieCall;
 use GraystackIT\MollieBilling\Support\MollieRefusal;
+use GraystackIT\MollieBilling\Support\OverageLines;
+use GraystackIT\MollieBilling\Support\UsagePrice;
 
 class ChargeUsageOverageDirectly
 {
@@ -39,6 +41,12 @@ class ChargeUsageOverageDirectly
      * has to recognise it as finished rather than inherit it.
      */
     public const STATUS_FAILED = 'failed';
+
+    /**
+     * Marks a line for {@see handleExplicit()} that is charged whatever the minimum: overage
+     * left by a change to a plan that has none for its type. Taken off before the charge.
+     */
+    public const DUE_NOW_KEY = 'due_now';
 
     /** `subscription_meta` key holding the snapshot of the charge in flight. */
     public const META_KEY = 'usage_overage';
@@ -109,6 +117,13 @@ class ChargeUsageOverageDirectly
 
     /** `subscription_meta` key counting the renewal re-collections of the standing debt. */
     public const RECOLLECTIONS_KEY = 'usage_overage_recollections';
+
+    /**
+     * `subscription_meta` key: lines a subscription still owed when it expired while another
+     * overage charge held the slot. Off the wallet, charged by the first pass that finds the
+     * slot free — {@see setAsideAfterEnd()}.
+     */
+    public const AFTER_END_KEY = 'usage_overage_after_end';
 
     /**
      * Days a debt rests after a cycle gave up before a renewal may try again.
@@ -462,7 +477,7 @@ class ChargeUsageOverageDirectly
                     continue;
                 }
 
-                $creditBack[] = ['type' => (string) ($line['type'] ?? $line['code'] ?? ''), 'quantity' => (int) ($line['quantity'] ?? 0)];
+                $creditBack[] = $line;
                 $lines[$index]['settles_wallet'] = false;
             }
 
@@ -500,10 +515,8 @@ class ChargeUsageOverageDirectly
         });
 
         // After the commit: the wallet has its own lock and its own transaction.
-        foreach ($creditBack as $credit) {
-            if ($credit['type'] !== '' && $credit['quantity'] > 0) {
-                app(WalletUsageService::class)->credit($billable, $credit['type'], $credit['quantity'], WalletUsageService::DEBT_DEFERRED_REASON);
-            }
+        foreach ($creditBack as $line) {
+            app(WalletUsageService::class)->creditOverageLine($billable, $line, WalletUsageService::DEBT_DEFERRED_REASON);
         }
 
         if ($writtenOff !== null) {
@@ -662,10 +675,122 @@ class ChargeUsageOverageDirectly
             return UsageOverageChargeResult::nothingToCharge();
         }
 
+        $this->settleUnitsWorthNothing($billable);
+
         return $this->charge($billable, [
             ...$this->deferredDebtLines($billable),
+            ...$this->linesAfterEnd($billable),
             ...$this->buildLineItemsFromWallets($billable),
-        ]);
+        ], takesLinesAfterEnd: true);
+    }
+
+    // ── What a subscription still owes when it expires during another charge ──
+
+    /**
+     * Lines waiting for the slot, see {@see AFTER_END_KEY}.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function linesAfterEnd(Billable $billable): array
+    {
+        return array_values(array_filter((array) ($billable->getBillingSubscriptionMeta()[self::AFTER_END_KEY] ?? []), 'is_array'));
+    }
+
+    /**
+     * The subscription expires, and another overage charge holds the only slot: usually the
+     * direct debit made the night before the end, which takes days. What it does not cover —
+     * the last day's usage — is priced now, while there is a plan, and leaves the wallet, so
+     * that neither the settlement nor a new subscription's quota meets it there.
+     *
+     * Does nothing when the charge in the slot covers everything, so it can be called after
+     * every last charge.
+     */
+    public function setAsideAfterEnd(Billable $billable): void
+    {
+        if (! $billable instanceof Model) {
+            return;
+        }
+
+        // One transaction: units that left the wallet without their line would be given away,
+        // a line whose units stayed would be charged on top of them.
+        \Illuminate\Support\Facades\DB::transaction(function () use ($billable): void {
+            $billable->newQuery()
+                ->withoutGlobalScope(\GraystackIT\MollieBilling\Scopes\BillingScope::class)
+                ->whereKey($billable->getKey())
+                ->lockForUpdate()
+                ->first();
+            $billable->refresh();
+
+            [$lines] = self::stampUsagePeriods(
+                $this->walletLinesNotInFlight($billable),
+                ...array_values(self::currentUsagePeriod($billable)),
+            );
+
+            if ($lines === []) {
+                return;
+            }
+
+            foreach ($lines as $index => $line) {
+                app(WalletUsageService::class)->creditOverageLine($billable, $line, WalletUsageService::DEBT_DEFERRED_REASON);
+
+                $lines[$index] = [...OverageLines::withUnits($line, (int) $line['quantity'], 0), 'settles_wallet' => false];
+            }
+
+            $this->mutateBillingMeta($billable, static fn (array $meta): array => [
+                ...$meta,
+                self::AFTER_END_KEY => [...array_values((array) ($meta[self::AFTER_END_KEY] ?? [])), ...$lines],
+            ]);
+        });
+    }
+
+    /**
+     * What the wallets owe beyond the units the charge in the slot is already collecting.
+     *
+     * Asked of the `pending` marker alone, not of whether that payment has its invoice: the
+     * settlement writes the invoice first and credits the wallets after it, and in between
+     * these units would look like new ones.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function walletLinesNotInFlight(Billable $billable): array
+    {
+        $lines = $this->buildLineItemsFromWallets($billable);
+        $meta = $billable->getBillingSubscriptionMeta();
+        $inFlight = ($meta['usage_overage_status'] ?? null) === self::STATUS_PENDING
+            ? array_filter((array) ($meta[self::META_KEY]['line_items'] ?? []), 'is_array')
+            : [];
+
+        foreach ($inFlight as $charged) {
+            if (($charged['settles_wallet'] ?? true) === false) {
+                continue;
+            }
+
+            $type = (string) ($charged['type'] ?? $charged['code'] ?? '');
+            $covered = (int) ($charged['quantity'] ?? 0);
+            $coveredFromRecord = OverageLines::recordedUnits($charged);
+            $samePrice = static fn (array $line): bool => UsagePrice::fromLine($line)->equals(UsagePrice::fromLine($charged));
+
+            // The line it was built from; then, should a price have changed since, any other
+            // of the type: what is being collected is never collected again.
+            foreach ([$samePrice, static fn (): bool => true] as $matches) {
+                foreach ($lines as $index => $line) {
+                    if (strcasecmp((string) $line['type'], $type) !== 0 || ! $matches($line)) {
+                        continue;
+                    }
+
+                    $taken = min($covered, $line['quantity']);
+                    $recorded = OverageLines::recordedUnits($line);
+                    $takenFromRecord = min($coveredFromRecord, $recorded, $taken);
+                    $covered -= $taken;
+                    $coveredFromRecord -= $takenFromRecord;
+
+                    $left = $line['quantity'] - $taken;
+                    $lines[$index] = OverageLines::withUnits($line, $left, min($left, $recorded - $takenFromRecord));
+                }
+            }
+        }
+
+        return array_values(array_filter($lines, static fn (array $line): bool => $line['total_net'] > 0));
     }
 
     /**
@@ -696,9 +821,89 @@ class ChargeUsageOverageDirectly
             return UsageOverageChargeResult::nothingToCharge();
         }
 
+        // Overwritten, its units were left on the wallet without a price, or, already off it,
+        // nowhere at all.
+        if ($this->refusedChargeWaits($billable)) {
+            return UsageOverageChargeResult::nothingToCharge();
+        }
+
         // A debt standing from a failed cycle lives in the same single slot. Charging the
         // plan change on its own would overwrite it — so it travels with this charge.
-        return $this->charge($billable, [...$this->deferredDebtLines($billable), ...$lineItems]);
+        $standing = $this->deferredDebtLines($billable);
+
+        $dueNow = array_filter($lineItems, static fn (array $line): bool => ! empty($line[self::DUE_NOW_KEY])) !== [];
+        $lineItems = array_map(static fn (array $line): array => array_diff_key($line, [self::DUE_NOW_KEY => true]), $lineItems);
+
+        // The caller puts the units back on the wallet with their price, like any excess
+        // that was not charged. Together with a standing debt, or with a line that cannot
+        // wait for the minimum, there is a payment anyway.
+        if ($standing === [] && ! $dueNow && $this->isBelowMinimum(self::netOf($lineItems))) {
+            return UsageOverageChargeResult::belowMinimum($lineItems, self::netOf($lineItems));
+        }
+
+        return $this->charge($billable, [...$standing, ...$lineItems]);
+    }
+
+    /**
+     * Whether an overage of `$net` is too small to be worth a payment and an invoice.
+     *
+     * Asked once, where a NEW debt would be charged: the units then stay on the wallet as a
+     * negative balance, are paid out of the next period's quota as far as it reaches, and
+     * what is left adds up until the minimum is met (see {@see holdBack()}). Never asked for a payment that is
+     * being retried or a debt that already stands (`recollect()`, `retry()`): those were
+     * worth collecting once, and holding them back would keep the customer past due.
+     */
+    public function isBelowMinimum(int $net): bool
+    {
+        return $net > 0 && $net < self::minimumNet();
+    }
+
+    private static function minimumNet(): int
+    {
+        return max(0, (int) config('mollie-billing.minimum_overage_charge_net', 0));
+    }
+
+    /**
+     * The minimum as the customer is told about it, net, with what is open towards it now.
+     *
+     * Null when no minimum is set, or when nothing on this subscription can be charged as
+     * overage — a hard-capped or past-due customer has no use for the sentence. `open` is 0
+     * while a charge is on its way: the units are still on the wallet, but they are being
+     * collected.
+     *
+     * @return array{minimum:int, open:int, ending:bool}|null
+     */
+    public function minimumForCustomer(Billable $billable): ?array
+    {
+        $minimum = self::minimumNet();
+
+        if ($minimum === 0) {
+            return null;
+        }
+
+        foreach ($this->catalog->allUsageTypes() as $type) {
+            if ($billable->canChargeBillingOverage((string) $type)) {
+                return [
+                    'minimum' => $minimum,
+                    'open' => $this->slotIsTaken($billable) ? 0 : self::netOf($this->buildLineItemsFromWallets($billable)),
+                    'ending' => $billable->getBillingSubscriptionStatus() === SubscriptionStatus::Cancelled,
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /** @param  array<int, array<string, mixed>>  $lineItems */
+    private static function netOf(array $lineItems): int
+    {
+        return (int) array_sum(array_column($lineItems, 'total_net'));
+    }
+
+    /** Whether a payment for overage is on its way, or may be. Read-only and silent. */
+    public function chargeIsInFlight(Billable $billable): bool
+    {
+        return $this->anotherChargeIsInFlight($billable, log: false);
     }
 
     /**
@@ -706,10 +911,23 @@ class ChargeUsageOverageDirectly
      * the slot — the plan-change preview asks, so it can say that the excess it quotes is
      * collected with the next debit rather than with the change. Read-only and silent: the
      * refusal itself is logged where it happens.
+     *
+     * Next to a payment in flight that is a charge Mollie refused. There is no payment, and
+     * `handle()` may charge the same wallets again, but until the retry its lines wait there.
      */
-    public function chargeIsInFlight(Billable $billable): bool
+    public function slotIsTaken(Billable $billable): bool
     {
-        return $this->anotherChargeIsInFlight($billable, log: false);
+        return $this->chargeIsInFlight($billable) || $this->refusedChargeWaits($billable);
+    }
+
+    private function refusedChargeWaits(Billable $billable): bool
+    {
+        $pending = $this->pendingCharge($billable);
+
+        return ($billable->getBillingSubscriptionMeta()['usage_overage_status'] ?? null) === self::STATUS_PENDING
+            && empty($pending['payment_id'])
+            && ! empty($pending['line_items'])
+            && ! $this->pendingChargeIsSettled($billable);
     }
 
     /**
@@ -768,13 +986,203 @@ class ChargeUsageOverageDirectly
      */
     private function chargeFromWallets(Billable $billable): UsageOverageChargeResult
     {
-        $lineItems = $this->buildLineItemsFromWallets($billable);
+        $this->settleUnitsWorthNothing($billable);
 
-        if ($lineItems === []) {
+        $lineItems = $this->buildLineItemsFromWallets($billable);
+        $afterEnd = $this->linesAfterEnd($billable);
+
+        if ($lineItems === [] && $afterEnd === []) {
             return UsageOverageChargeResult::nothingToCharge();
         }
 
-        return $this->charge($billable, $lineItems);
+        if ($afterEnd === []
+            && $this->isBelowMinimum(self::netOf($lineItems))
+            && ! self::hasEnded($billable)
+            && ! $this->includesOverageThatCannotGrow($billable, $lineItems)
+        ) {
+            $this->holdBack($billable);
+
+            return UsageOverageChargeResult::belowMinimum($lineItems, self::netOf($lineItems));
+        }
+
+        return $this->charge($billable, [...$afterEnd, ...$lineItems], takesLinesAfterEnd: true);
+    }
+
+    /**
+     * Whether the subscription is over. Then this is the last charge there will be, and what
+     * is open is collected whatever the minimum.
+     *
+     * Over, not about to be: the sweep the night before an end still holds a small amount
+     * back, because the customer has a day left to use more. The expiry collects both in one
+     * payment.
+     */
+    private static function hasEnded(Billable $billable): bool
+    {
+        $endsAt = $billable->getBillingSubscriptionEndsAt();
+
+        return $endsAt !== null && BillingTime::toUtc($endsAt)->lessThanOrEqualTo(BillingTime::nowUtc());
+    }
+
+    /**
+     * Whether one of these lines is for a type the current plan has no overage for.
+     *
+     * Then waiting for the minimum is waiting for nothing: no usage can join it, while the
+     * negative balance refuses the customer all usage until some quota has paid it off — for
+     * a big allowance's excess on a small plan, for years. So it is charged as it is.
+     *
+     * @param  array<int, array<string, mixed>>  $lineItems
+     */
+    private function includesOverageThatCannotGrow(Billable $billable, array $lineItems): bool
+    {
+        foreach ($lineItems as $line) {
+            if (! $this->overageCanAddUp(
+                $billable,
+                $billable->getBillingSubscriptionPlanCode() ?? '',
+                $billable->getBillingSubscriptionInterval(),
+                (string) ($line['type'] ?? ''),
+            )) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Units priced per quantity can come to nothing, and then no charge takes them along.
+     *
+     * Where usage can still join them they are held back like any small amount: left without
+     * their price, 4,999 tokens at 10 ct per 100,000 were 49.99 on a next plan at 1 ct each.
+     * Where none can, nothing would ever charge them, and they would only refuse the customer
+     * usage until some quota had paid them off. They are let go.
+     */
+    private function settleUnitsWorthNothing(Billable $billable): void
+    {
+        $held = [];
+
+        foreach ($this->walletLines($billable) as $line) {
+            if ($line['total_net'] > 0) {
+                continue;
+            }
+
+            if (! $this->overageCanAddUp(
+                $billable,
+                $billable->getBillingSubscriptionPlanCode() ?? '',
+                $billable->getBillingSubscriptionInterval(),
+                $line['type'],
+            )) {
+                app(WalletUsageService::class)->creditOverageLine($billable, $line, WalletUsageService::WORTH_NOTHING_REASON);
+            } elseif (OverageLines::recordedUnits($line) < $line['quantity']) {
+                $held[] = $line['type'];
+            }
+        }
+
+        if ($held !== []) {
+            $this->holdBack($billable, $held);
+        }
+    }
+
+    /**
+     * Leave what the wallets owe for a later charge — as what it is now.
+     *
+     * A negative balance is only units: it is priced from the plan, and dated to the period,
+     * of the day it is charged. Overage held back below the minimum is charged one or more
+     * periods later, possibly after the renewal brought another plan, so its price and its
+     * period are recorded here. What is recorded already is not recorded twice.
+     *
+     * @param  list<string>|null  $types  only these wallets; null = all
+     */
+    private function holdBack(Billable $billable, ?array $types = null): void
+    {
+        if (! $billable instanceof Model) {
+            return;
+        }
+
+        // Billable row first, wallets second, as everywhere.
+        \Illuminate\Support\Facades\DB::transaction(function () use ($billable, $types): void {
+            $billable->newQuery()
+                ->withoutGlobalScope(\GraystackIT\MollieBilling\Scopes\BillingScope::class)
+                ->whereKey($billable->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            foreach ($billable->wallets()->lockForUpdate()->pluck('slug') as $slug) {
+                if ($types !== null && ! in_array((string) $slug, $types, true)) {
+                    continue;
+                }
+
+                // The instance the billable holds, not a second one: it keeps its wallets, and
+                // the renewal credits the quota on it right after this. With the record written
+                // past it, `setPurchasedBalance()` would save its old meta over it.
+                $wallet = $billable->getWallet((string) $slug)?->refresh();
+
+                if ($wallet === null || (int) $wallet->balanceInt >= 0) {
+                    continue;
+                }
+
+                $price = UsagePrice::of(
+                    $this->catalog,
+                    $billable->getBillingSubscriptionPlanCode() ?? '',
+                    $billable->getBillingSubscriptionInterval(),
+                    (string) $slug,
+                );
+                $unrecorded = abs((int) $wallet->balanceInt) - WalletUsageService::deferredOverageQuantity($wallet);
+
+                if ($price !== null && $unrecorded > 0) {
+                    WalletUsageService::addDeferredOverage(
+                        $wallet, $unrecorded, $price->price, $price->per, ...self::currentUsagePeriod($billable),
+                    );
+                }
+            }
+        });
+    }
+
+    /**
+     * Whether overage of a type can still grow on this plan, and so reach the minimum.
+     *
+     * Not {@see Billable::canChargeBillingOverage()}: that is also false while the customer
+     * is past due or without a mandate, which passes.
+     */
+    public function overageCanAddUp(Billable $billable, string $planCode, ?string $interval, string $usageType): bool
+    {
+        return ! $billable->isLocalBillingSubscription()
+            && $billable->allowsBillingOverage()
+            && UsagePrice::of($this->catalog, $planCode, $interval, $usageType) !== null;
+    }
+
+    /**
+     * Whether the units an earlier charge held back, on all wallets, are still below the
+     * minimum and nothing is collecting them. A change to a plan on which they could not
+     * grow asks, and charges them itself.
+     */
+    public function heldBackIsBelowMinimum(Billable $billable): bool
+    {
+        if (! $billable instanceof Model || $this->slotIsTaken($billable)) {
+            return false;
+        }
+
+        $net = 0;
+
+        foreach ($billable->wallets()->get() as $wallet) {
+            foreach (WalletUsageService::getDeferredOverage($wallet) as $entry) {
+                $net += UsagePrice::fromLine($entry)->total($entry['quantity']);
+            }
+        }
+
+        return $this->isBelowMinimum($net);
+    }
+
+    /**
+     * The period usage of this moment belongs to, as a line states it.
+     *
+     * @return array{periodStart:?string, periodEnd:?string}
+     */
+    public static function currentUsagePeriod(Billable $billable): array
+    {
+        return [
+            'periodStart' => $billable->getBillingPeriodStartsAt()?->toIso8601String(),
+            'periodEnd' => self::currentUsagePeriodEnd($billable)?->toIso8601String(),
+        ];
     }
 
     /**
@@ -978,6 +1386,17 @@ class ChargeUsageOverageDirectly
      */
     private function buildLineItemsFromWallets(Billable $billable): array
     {
+        // Never a line of 0.00 on an invoice, see settleUnitsWorthNothing().
+        return array_values(array_filter($this->walletLines($billable), static fn (array $line): bool => $line['total_net'] > 0));
+    }
+
+    /**
+     * What the wallets owe, one line per type and price, those that come to nothing included.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function walletLines(Billable $billable): array
+    {
         if (! $billable instanceof Model) {
             return [];
         }
@@ -999,46 +1418,35 @@ class ChargeUsageOverageDirectly
             $slug = (string) $wallet->slug;
             $quantity = abs($balance);
 
+            $lines = [];
+
             // Debt that carries its own price goes first, and at that price: plan-change
             // excess that could not be charged when the plan changed was consumed on the
             // OLD plan. Priced from the current plan it was billed 4.5 times too high in
             // the reproduction, and not at all when the new plan has no overage price.
             foreach (WalletUsageService::getDeferredOverage($wallet) as $deferred) {
+                $quantity -= $deferred['quantity'];
+                // `deferred_price` tells the settlement which record these units came from.
+                // With the period they were used in, where it is recorded.
+                $lines[] = [...$deferred, 'deferred_price' => true];
+            }
+
+            // What is left is ordinary period overage, priced by the plan the billable is on.
+            $price = UsagePrice::of($this->catalog, $planCode, $interval, $slug);
+
+            if ($quantity > 0 && $price !== null) {
+                $lines[] = ['quantity' => $quantity, ...$price->toLine()];
+            }
+
+            foreach (OverageLines::merge($lines, ...self::currentUsagePeriod($billable)) as $line) {
                 $items[] = [
                     'kind' => 'overage',
                     'code' => $slug,
                     'type' => $slug,
                     'label' => $this->overageLabel($slug),
-                    'quantity' => $deferred['quantity'],
-                    'unit_price_net' => $deferred['unit_price_net'],
-                    'total_net' => $deferred['quantity'] * $deferred['unit_price_net'],
-                    // Tells the settlement which record these units came from.
-                    'deferred_price' => true,
+                    ...$line,
                 ];
-
-                $quantity -= $deferred['quantity'];
             }
-
-            if ($quantity <= 0) {
-                continue;
-            }
-
-            // What is left is ordinary period overage, priced by the plan the billable is on.
-            $unitPrice = (int) ($this->catalog->usageOveragePrice($planCode, $interval, $slug) ?? 0);
-
-            if ($unitPrice <= 0) {
-                continue;
-            }
-
-            $items[] = [
-                'kind' => 'overage',
-                'code' => $slug,
-                'type' => $slug,
-                'label' => $this->overageLabel($slug),
-                'quantity' => $quantity,
-                'unit_price_net' => $unitPrice,
-                'total_net' => $quantity * $unitPrice,
-            ];
         }
 
         return $items;
@@ -1049,7 +1457,7 @@ class ChargeUsageOverageDirectly
      * Quantity is intentionally not included — it is rendered separately in the
      * invoice's "Menge" column.
      */
-    private function overageLabel(string $usageType): string
+    public function overageLabel(string $usageType): string
     {
         return (string) __('billing::portal.invoice_line_overage', [
             'type' => $this->catalog->usageTypeName($usageType),
@@ -1058,8 +1466,9 @@ class ChargeUsageOverageDirectly
 
     /**
      * @param  array<int, array{type:string,quantity:int,unit_price_net:int,total_net:int}>  $lineItems
+     * @param  bool  $takesLinesAfterEnd  `$lineItems` include {@see linesAfterEnd()}: they are in the slot from here on
      */
-    private function charge(Billable $billable, array $lineItems): UsageOverageChargeResult
+    private function charge(Billable $billable, array $lineItems, bool $takesLinesAfterEnd = false): UsageOverageChargeResult
     {
         $totalNet = array_sum(array_column($lineItems, 'total_net'));
 
@@ -1091,7 +1500,7 @@ class ChargeUsageOverageDirectly
         // pending. If the API call fails the amount owed is still on record, so
         // the daily sweep can pick it up instead of the charge evaporating with
         // the wallet balances it was derived from.
-        $this->persistPendingCharge($billable, null, $lineItems, $vat);
+        $this->persistPendingCharge($billable, null, $lineItems, $vat, $takesLinesAfterEnd);
 
         $stableKey = $this->idempotencyKeyFor($billable, $vat);
         $idempotencyKey = $stableKey === null
@@ -1149,7 +1558,7 @@ class ChargeUsageOverageDirectly
      * @param  array<int, array<string, mixed>>  $lineItems
      * @param  array{net:int,vat:int,gross:int,rate:float}  $vat
      */
-    private function persistPendingCharge(Billable $billable, ?string $paymentId, array $lineItems, array $vat): void
+    private function persistPendingCharge(Billable $billable, ?string $paymentId, array $lineItems, array $vat, bool $takesLinesAfterEnd = false): void
     {
         if (! $billable instanceof Model) {
             return;
@@ -1167,12 +1576,16 @@ class ChargeUsageOverageDirectly
         // with new overage. The snapshot's period is the span of its lines.
         [$lineItems, $periodStart, $periodEnd] = self::stampUsagePeriods(
             $lineItems,
-            $billable->getBillingPeriodStartsAt()?->toIso8601String(),
-            self::currentUsagePeriodEnd($billable)?->toIso8601String(),
+            ...array_values(self::currentUsagePeriod($billable)),
         );
 
-        $this->mutateBillingMeta($billable, function (array $meta) use ($paymentId, $lineItems, $vat, $periodStart, $periodEnd): array {
+        $this->mutateBillingMeta($billable, function (array $meta) use ($paymentId, $lineItems, $vat, $periodStart, $periodEnd, $takesLinesAfterEnd): array {
             $existing = (array) ($meta[self::META_KEY] ?? []);
+
+            // In the same write that puts them into the slot, so they are never in both.
+            if ($takesLinesAfterEnd) {
+                unset($meta[self::AFTER_END_KEY]);
+            }
 
             // A snapshot left behind by a cycle that gave up is a spent cycle, not this
             // one. Inheriting its `created_at` kept the cycle key identical, so
@@ -1332,6 +1745,42 @@ class ChargeUsageOverageDirectly
         return $previousPayment === '' ? $key : $key.':after:'.$previousPayment;
     }
 
+    /** What Mollie accepts as a payment's metadata, in bytes of JSON. */
+    private const MAX_METADATA_BYTES = 1024;
+
+    /**
+     * The metadata of the charge: whose it is, and its lines as far as they fit.
+     *
+     * The lines travel without what the webhook gets elsewhere — the usage periods from the
+     * snapshot, `code` and `label` from the type (`SingleChargeHandler::overageLines()`).
+     * Several usage types, each with units from an earlier plan beside current ones, exceed
+     * the limit all the same. Then the lines are left out altogether and the webhook takes
+     * them from the snapshot: sent anyway, the request would be refused, and every retry of
+     * the charge with it.
+     *
+     * @param  array<int, array<string, mixed>>  $lineItems
+     * @return array<string, mixed>
+     */
+    private static function paymentMetadata(Billable $billable, array $lineItems): array
+    {
+        $metadata = [
+            'type' => 'overage',
+            'billable_type' => $billable instanceof Model ? $billable->getMorphClass() : null,
+            'billable_id' => $billable instanceof Model ? $billable->getKey() : null,
+        ];
+
+        $withLines = $metadata + ['line_items' => array_map(
+            static fn (array $line): array => array_diff_key(
+                $line,
+                ['period_start' => true, 'period_end' => true, 'label' => true],
+                ($line['code'] ?? null) === ($line['type'] ?? null) ? ['code' => true] : [],
+            ),
+            $lineItems,
+        )];
+
+        return strlen((string) json_encode($withLines)) <= self::MAX_METADATA_BYTES ? $withLines : $metadata;
+    }
+
     private function createMolliePayment(Billable $billable, array $vat, array $lineItems, ?string $idempotencyKey = null): object
     {
         $currency = (string) config('mollie-billing.currency', 'EUR');
@@ -1340,18 +1789,7 @@ class ChargeUsageOverageDirectly
         return MollieCall::send(new CreatePaymentRequest(
             description: 'Usage overage',
             amount: new Money($currency, $amountValue),
-            metadata: [
-                'type' => 'overage',
-                'billable_type' => $billable instanceof Model ? $billable->getMorphClass() : null,
-                'billable_id' => $billable instanceof Model ? $billable->getKey() : null,
-                // Without the usage periods a retry or a recollection carries over from the
-                // snapshot: Mollie caps metadata at 1024 bytes, and the webhook reads the
-                // periods from the snapshot (SingleChargeHandler::overageLinePeriods()).
-                'line_items' => array_map(
-                    static fn ($line) => is_array($line) ? array_diff_key($line, ['period_start' => true, 'period_end' => true]) : $line,
-                    $lineItems,
-                ),
-            ],
+            metadata: self::paymentMetadata($billable, $lineItems),
             sequenceType: 'recurring',
             mandateId: $billable->getMollieMandateId(),
             customerId: $billable->getMollieCustomerId(),

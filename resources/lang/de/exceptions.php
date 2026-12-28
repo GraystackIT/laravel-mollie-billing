@@ -18,6 +18,8 @@ return [
     'seat_count_exceeds_maximum' => ':requested Sitze überschreiten das Maximum von :max.',
     'seat_downgrade_required' => 'Dieser Tarif enthält :included Sitze, belegt sind :used. Zuerst die Sitze reduzieren.',
     'hidden_plan_not_selectable' => 'Der Tarif :plan kann nicht gewählt werden.',
+    'plan_not_sold_in_country' => 'Der Tarif :plan ist in :country nicht verfügbar.',
+    'plan_country_unknown' => 'Der Tarif :plan ist nur in bestimmten Ländern verfügbar. Bitte zuerst die Rechnungsadresse ergänzen.',
     'interval_not_offered' => ':code wird mit diesem Abrechnungsintervall (:interval) nicht angeboten.',
     'addon_not_allowed' => 'Das Add-on :addon ist im Tarif :plan nicht verfügbar.',
     'addon_not_sold_in_country' => 'Das Add-on :addon ist in :country nicht verfügbar.',

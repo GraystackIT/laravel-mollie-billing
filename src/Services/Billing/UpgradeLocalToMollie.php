@@ -44,6 +44,7 @@ class UpgradeLocalToMollie
      *
      * @throws LocalSubscriptionUpgradeRequiresMolliePathException When called on a non-local subscription
      * @throws HiddenPlanNotSelectableException When the target plan is hidden
+     * @throws \GraystackIT\MollieBilling\Exceptions\PlanNotSoldInCountryException When the target plan is not sold in the billing country
      */
     public function handle(Billable $billable, array $request): array
     {
@@ -63,6 +64,13 @@ class UpgradeLocalToMollie
             && $this->catalog->planIsHidden($targetPlan)) {
             throw new HiddenPlanNotSelectableException($billable, $targetPlan);
         }
+
+        \GraystackIT\MollieBilling\Support\PlanCountries::assertSold(
+            $this->catalog,
+            $targetPlan,
+            $billable->getBillingCountry(),
+            $billable->getBillingSubscriptionPlanCode(),
+        );
 
         // Extra seats on a plan that does not sell them price at 0 — the payment would
         // carry them in its metadata and CreateSubscription store them as paid capacity.

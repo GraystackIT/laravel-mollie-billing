@@ -203,6 +203,97 @@ a negative balance without a price, and pay-per-use is handled end to end becaus
 charge path, the dunning ladder and the plan-change rebalance all iterate *wallets* rather
 than quotas. `tests/Feature/Config/UsageConfigMatrixTest.php` walks the matrix.
 
+### A price below a cent is two integers, and `usageOveragePrice()` rounds it down (27 December 2026)
+
+0.0001 ct per token is configured as `['price' => 10, 'per' => 100_000]`, not as a float: every
+amount in the package is an integer of minor units, and a line is multiplied out first and
+rounded once. `Support\UsagePrice` is the one place that knows the pair; on lines it is
+`unit_price_net` + `unit_price_per`. Three things about it look wrong and are not:
+
+- **`usageOveragePrice()` answers 0 for such a price.** Its return type is whole minor units per
+  unit. Rounding down means a reader that only knows this method charges too little; rounding
+  up would charge ten thousand times the price. The package asks `UsagePrice::of()`.
+- **`billingOveragePrice()` = 0 is a hard cap only against a price per unit** (`UsagePrice::forBillable()`):
+  it is also the ordinary answer for a price per quantity. An app that switches overage off for a
+  customer returns null.
+- **Units of one type at one price are one line** (`Support\OverageLines::merge()`), recorded ones
+  and new ones too: 6,000 + 6,000 tokens at 10 ct per 100,000 are 1 ct, not 2. `deferred_quantity`
+  says how many of them the settlement takes off the wallet's record, and the line's period covers
+  both. Not merged: a debt that has left the wallet (`settles_wallet: false`), whose amount has
+  been stated, and units of two payments.
+- **An overage line never comes to 0.00.** Units that round to nothing stay on the wallet with
+  their price and period, at a plan change too: without the price, 4,999 tokens at 10 ct per
+  100,000 (0.49 ct) were 49.99 on a next plan at 1 ct each. Where the plan has no overage for the
+  type they are let go instead (`overage_worth_nothing`; at the change itself with the reset): no
+  charge would ever take them, and at −3,000 the wallet refused the customer all usage. This is the
+  one amount that is forgiven, and it is less than half a cent.
+- **"Tokens" → "Token" is in the code, not in the shipped translations** (`UsagePrice::SINGULARS`).
+  Shipped lines merge under the app's file, so an app that says "Credits" would read "/Token".
+- **The invoice line says quantity 1.** The PDF and the e-invoice have to satisfy quantity ×
+  unit price = net, and the unit price does not fit a cent. The arithmetic is in the description.
+- **A refund of units is the difference of two running totals** over the type's lines in the order
+  they were billed, not units × price: partial refunds rounded one by one add up to more than was
+  paid, and one type can be billed at two prices. A part that comes to 0.00 is refused
+  like any refund of nothing.
+
+`tests/Feature/Wallet/SubCentOverageTest.php`.
+
+### A plan change never overwrites an overage charge Mollie refused (27 December 2026)
+
+A refused charge (4xx) leaves its lines `pending` without a payment id, for the retry ladder.
+`handleExplicit()` only looked for a payment in flight, so the excess of a plan change took the
+slot: 11.00 waiting became 3.00, and the rest was left on the wallet without a price or, had it
+already left the wallet, nowhere. The excess now goes back on the wallet with its price, as beside a
+payment in flight, and the preview says it is collected with the next debit (`slotIsTaken()`). Not
+`chargeIsInFlight()`, which stays false: a refused charge does not freeze the debt, and `handle()`
+may charge the wallets its lines came from again.
+
+The lines of a plan change carry the period of the plan being left (`adjust()`), because an interval
+change has already started the new period when they are charged or put back.
+`tests/Feature/Wallet/SubCentOverageTest.php`.
+
+### Overage below the minimum is carried, never forgiven (27 December 2026)
+
+`minimum_overage_charge_net` exists so that a few cents do not become a payment and an invoice.
+Below it `ChargeUsageOverageDirectly` answers `BelowMinimum` and creates nothing: the units stay on
+the wallet, `shouldPreserveDebt()` keeps them through the reset, and the next quota pays for them;
+what no quota covers adds up until the minimum is met. So the customer's next allowance is smaller
+by what they overused. That is the point: forgiving it would give away up to the minimum every
+period.
+
+- **Collected at the end, whatever the amount** (maintainer's decision, 27 December 2026: "here too
+  it has to be debited"). There is no later charge the units could wait for. An immediate
+  cancellation charges at once; otherwise the expiry does, before it wipes the plan. The sweep the
+  night before the end still applies the minimum: a day of usage is left, and charging there and
+  again at the expiry would make two small invoices of one.
+- **The expiry charges with the minimum at 0 too.** What was used after the last sweep used to stay
+  on the wallet of an expired subscription, uncollected. Not without a mandate; and a subscription
+  bought between the end and the nightly pass takes the units over: its quota pays for them.
+- **What a direct debit on its way leaves over is set aside** (`setAsideAfterEnd()`,
+  `subscription_meta.usage_overage_after_end`). There is one slot, and a debit made the night before
+  the end holds it for days, by which time the expired subscription has no plan to price anything.
+  So the rest is priced at the expiry and leaves the wallet; pass 3 charges it once the slot is
+  free, also beside a subscription bought since. Collected by the nightly pass and not by the
+  webhook that frees the slot: a handler that has written an invoice is not repeated. If the first
+  debit fails for good, both are asked for once more together after `RECOLLECT_AFTER_DAYS`, and then
+  stand as one debt like any other. A line is taken over in the write that fills the slot, so it is
+  never in both places.
+- **Charged whatever the amount on a plan without overage for the type** (maintainer's decision,
+  27 December 2026: "in that case it has to be paid"). There nothing joins the units, so they never
+  reach the minimum, and a negative balance on a hard-capped plan refuses every debit until the
+  quota has paid it off — two million units against a quota of a thousand. So a change to such a
+  plan charges its excess and what earlier periods held back (`DUE_NOW_KEY`), and the sweep and the
+  renewal charge what they find on one. The customer has read "only debited from 5.00", so the
+  preview says why before they confirm. Lines that could wait come along: there is a payment anyway.
+- **Held-back units are recorded with their price and usage period** (`holdBack()`, in the wallet's
+  `deferred_overage`): they are charged periods later, perhaps on another plan. One entry per
+  price over the span of its periods, not one per period. A line rounds on its own, so 0.4 ct a
+  month would never be owed, and the lines would outgrow the payment's metadata. The price of it:
+  an invoice line can state January to March for units of which the quota paid some.
+- **Not applied to a retry or a standing debt.** Those were worth collecting when the cycle began,
+  and a standing debt keeps the customer past due — held back, it would lock them for good.
+- **Default 0**, which is the behaviour before the setting existed.
+
 ### A trial's quota is prorated, and is the yardstick for the whole trial
 
 A trial collects no money, so it is credited only the share of the plan's period quota
@@ -1692,8 +1783,8 @@ overage the line was skipped and the next reset forgave the debt.
 
 The units now carry their price: `wallet.meta.deferred_overage`, a list of
 `[quantity, unit_price_net]`. `ChargeUsageOverageDirectly::buildLineItemsFromWallets()`
-bills those first, as their own line marked `deferred_price`, and prices only the
-remainder from the current plan. Pinned by
+bills those first, on a line marked `deferred_price`, and prices only the
+remainder from the current plan (on the same line where the price is the same). Pinned by
 `tests/Feature/Wallet/PlanChangeDeferredExcessPriceTest.php`, both directions.
 
 Judgement calls in it:
@@ -1707,8 +1798,9 @@ Judgement calls in it:
   time the wallet went negative.
 - **Consumed at settlement, by price.** The clamp alone is not enough: usage accruing
   while the charge settles keeps the wallet negative afterwards, and those new units
-  would inherit the old price. So `SingleChargeHandler::settleOverageWallets()` removes
-  exactly the units a `deferred_price` line billed. Consuming at charge *creation* was
+  would inherit the old price. So `WalletUsageService::creditOverageLine()` removes
+  exactly the units a `deferred_price` line billed, before the credit — at the settlement and
+  when a cycle gives up. Consuming at charge *creation* was
   the alternative without touching that handler, and loses the price when a cycle fails.
 - **A second plan change carries it.** In `adjust()` the recorded units are added to the
   in-flight units: taken out of the excess and kept as debt. Read as consumption on the
@@ -1744,7 +1836,7 @@ Judgement call: the preview still lists the excess under what is due now althoug
 overage slot taken, it is collected by the next sweep instead (`restoreUnchargedExcess()`). The
 amount and the price are right, and so is the line: the customer owes it. *When* it is
 collected is now said (decision 8 of 26 November 2026): `PreviewService` sets
-`usageOverageAwaitsChargeInFlight` from `ChargeUsageOverageDirectly::chargeIsInFlight()` — the
+`usageOverageAwaitsChargeInFlight` from `ChargeUsageOverageDirectly::slotIsTaken()` — the
 same test `handleExplicit()` refuses on, read-only and without its warning log — and the plan
 screen adds, under the overage lines of both "due now" blocks, "The overage will be charged
 with the next debit, once the current one has completed." (de: "Der Mehrverbrauch wird mit der
@@ -7470,3 +7562,35 @@ limits where it is booked. Decisions:
 - **A separate `AddonCountryCatalogInterface`**, for the reason `AddonQuantityCatalogInterface`
   is one: an app's own catalog keeps compiling.
 
+## Plans sold in certain countries only (27 December 2026)
+
+`countries` on a plan, by the rules of the addons above. What is particular to plans:
+
+- **Only moving onto a plan is judged**, the boundary the hidden plans have: interval, seats and
+  addons on a held plan stay changeable, and a free or gifted plan can be turned into a paid one
+  on the same plan code. A checkout after the subscription ended is a new sale and is judged.
+- **`allowHiddenPlan` does not waive the country.** It says "this plan is not listed", not "sell it
+  where we do not". Whoever wants to give the plan away uses `ActivateLocalSubscription` or a grant.
+- **Not judged on the Phase-2 re-check of a paid change**, unlike the hidden-plan rule: the money is
+  collected, and a customer who corrected their address in between would lose the change.
+- **The checkout drops a plan that is not sold in the country chosen later**, instead of refusing
+  at the end, and remembers the one `?plan=` named: the country is only guessed from the IP when
+  the link is opened, so a link to an Austrian plan opened abroad must not lose it — not even to
+  the single plan the checkout selected by itself meanwhile. Only the customer's own pick ends it.
+- **A country with no plan at all is a warning in `billing:check-config`, not an error** — an app may
+  sell there through grants only. The plan step says that nothing is offered.
+- **A separate `PlanCountryCatalogInterface`**, not a method on the addons' one: a catalog that
+  already implements that would stop compiling.
+
+## Features unlocked in certain countries only (27 December 2026)
+
+- **The billing country of the moment decides, for existing customers too.** A plan or an addon is
+  sold once and stays; a feature is a gate asked on every request, with no booking whose rules
+  could be kept. A customer who moves loses or gains it at once.
+- **`FeatureAccess` stays a catalog question**: what the plan and addons include, in this country.
+  The subscription state is still not looked at.
+- **The price does not change.** A feature carries none; whoever wants to charge less where it is
+  missing sells a separate plan there.
+- **The catalog's own lists (`planFeatures()`, `visiblePlanFeatures()`) stay complete.** They take
+  no country; the filter is applied where a customer is known. The admin sees the whole list.
+- **The middleware does not ask for an upgrade** where the plan already includes the feature.

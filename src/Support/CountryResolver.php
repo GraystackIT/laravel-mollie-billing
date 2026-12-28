@@ -202,6 +202,27 @@ class CountryResolver
     }
 
     /**
+     * Whether a catalog entry's `countries` covers the country. An empty list covers all; an
+     * unknown country is covered by no other: "we do not know" is not "Austria".
+     *
+     * @param  array<int, string>  $countries
+     */
+    public static function listCovers(array $countries, ?string $country): bool
+    {
+        if ($countries === []) {
+            return true;
+        }
+
+        foreach ($countries as $listed) {
+            if (self::sameCountry($listed, $country)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Resolve a single ISO alpha-2 country code to its localised name.
      *
      * Lookup chain:

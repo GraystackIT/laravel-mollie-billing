@@ -10,6 +10,7 @@ use GraystackIT\MollieBilling\Enums\SubscriptionSource;
 use GraystackIT\MollieBilling\Exceptions\AddonNotAllowedException;
 use GraystackIT\MollieBilling\Support\AddonCountries;
 use GraystackIT\MollieBilling\Support\AddonQuantities;
+use GraystackIT\MollieBilling\Support\PlanCountries;
 use GraystackIT\MollieBilling\Exceptions\DowngradeRequiresMandateException;
 use GraystackIT\MollieBilling\Exceptions\HiddenPlanNotSelectableException;
 use GraystackIT\MollieBilling\Exceptions\IntervalNotOfferedException;
@@ -55,11 +56,19 @@ class ValidateSubscriptionChange
      * @throws DowngradeRequiresMandateException
      * @throws InvalidSubscriptionStateException
      * @throws HiddenPlanNotSelectableException
+     * @throws \GraystackIT\MollieBilling\Exceptions\PlanNotSoldInCountryException
      */
     public function validate(Billable $billable, SubscriptionChangeContext $context): void
     {
         $this->validateSubscriptionEstablished($billable);
         $this->validateTargetPlanNotHidden($billable, $context);
+
+        // Not on the Phase-2 re-validation: a customer who moved, or a list narrowed, while the
+        // charge was settling must not keep the money and drop the change.
+        if (! $context->isPendingReapply) {
+            $this->assertPlanSoldInCountry($billable, $context->newPlan);
+        }
+
         $this->validateTargetIsSold($billable, $context);
 
         if ($context->intervalChanged) {
@@ -173,6 +182,27 @@ class ValidateSubscriptionChange
         if ($this->catalog->planIsHidden($targetPlanCode)) {
             throw new HiddenPlanNotSelectableException($billable, $targetPlanCode);
         }
+    }
+
+    /**
+     * Assert that a plan is sold in the billable's country. Like {@see assertPlanSelectable()}
+     * it is public for the scheduling path and never judges the plan already held. The
+     * hidden-plan override does not waive it: being unlisted and being unsold are two things.
+     *
+     * @throws \GraystackIT\MollieBilling\Exceptions\PlanNotSoldInCountryException
+     */
+    public function assertPlanSoldInCountry(Billable $billable, ?string $targetPlanCode): void
+    {
+        if ($targetPlanCode === null || $targetPlanCode === '') {
+            return;
+        }
+
+        PlanCountries::assertSold(
+            $this->catalog,
+            $targetPlanCode,
+            $billable->getBillingCountry(),
+            $billable->getBillingSubscriptionPlanCode(),
+        );
     }
 
     /**

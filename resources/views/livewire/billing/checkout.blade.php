@@ -129,8 +129,19 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
      */
     public bool $promotionRemoved = false;
 
+    /**
+     * The plan the checkout link names (`?plan=`), kept because it may be sold only in the
+     * country the customer has yet to choose. Forgotten once the customer picks a plan
+     * themselves. See {@see settlePlanForCountry()}.
+     */
+    #[Locked]
+    public ?string $requestedPlan = null;
+
     /** Something the draft keeps changed during this request. Per request, never serialised. */
     private bool $draftDirty = false;
+
+    /** What {@see lockedBillable()} found. Per request, never serialised. */
+    private ?Billable $lockedBillable = null;
 
     // -------------------------------------------------------------------------
     // Lifecycle
@@ -247,6 +258,9 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
         $queryOverridesDraft = false;
 
         $plan = request()->query('plan');
+        if (is_string($plan) && in_array($plan, app(SubscriptionCatalogInterface::class)->visiblePlans(), true)) {
+            $this->requestedPlan = $plan;
+        }
         if (is_string($plan) && array_key_exists($plan, $this->plans())) {
             $queryOverridesDraft = $draft !== null && $plan !== $this->plan_code;
             $this->plan_code = $plan;
@@ -258,15 +272,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             $this->interval = $interval;
         }
 
-        // If only a single plan is configured, auto-select it — there's no
-        // meaningful choice to make and the validator would otherwise reject
-        // the form with "plan code field is required".
-        if ($this->plan_code === '') {
-            $plans = $this->plans();
-            if (count($plans) === 1) {
-                $this->plan_code = (string) array_key_first($plans);
-            }
-        }
+        $this->settlePlanForCountry();
 
         // Last, because it depends on the plan being settled: a plan may be sold in
         // only one interval, and an interval it does not sell carries no price —
@@ -756,7 +762,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
         $catalog = app(SubscriptionCatalogInterface::class);
         // Only what is sold in the customer's country: the plan cards, the addon step and the
         // validation on submit all read this list. The country is looked up only for a
-        // restricted addon — on a locked checkout it is a query.
+        // restricted plan or addon — on a locked checkout it is a query.
         $allAddons = array_filter(
             $catalog->allAddons(),
             fn (string $addonCode): bool => \GraystackIT\MollieBilling\Support\AddonCountries::of($catalog, $addonCode) === []
@@ -766,6 +772,12 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
 
         foreach ($catalog->visiblePlans() as $code) {
             $code = (string) $code;
+
+            if (\GraystackIT\MollieBilling\Support\PlanCountries::of($catalog, $code) !== []
+                && ! \GraystackIT\MollieBilling\Support\PlanCountries::sells($catalog, $code, $this->taxCountry())
+            ) {
+                continue;
+            }
 
             $plans[$code] = [
                 'name' => $catalog->planName($code) ?? $code,
@@ -843,7 +855,8 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
                 'description' => $catalog->featureDescription($key),
             ],
             // Only what a customer should read; a hidden feature code still unlocks.
-            $catalog->visiblePlanFeatures($planCode),
+            // One not unlocked in the customer's country is not promised.
+            \GraystackIT\MollieBilling\Support\FeatureCountries::unlocked($catalog, $catalog->visiblePlanFeatures($planCode), $this->taxCountry()),
         );
     }
 
@@ -999,7 +1012,12 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
         return $date;
     }
 
-    /** @return array<string, array{label: string, included: int, overage_price: int|null}> */
+    /**
+     * `overage_price` is for one unit — or, for a price stated per quantity, for
+     * `overage_per` units, which `overage_unit` names ("100.000 Tokens").
+     *
+     * @return array<string, array{label: string, included: int, overage_price: int|null, overage_per?: int, overage_unit?: string}>
+     */
     public function planUsages(string $planCode, string $interval): array
     {
         $catalog = app(SubscriptionCatalogInterface::class);
@@ -1009,10 +1027,17 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
         $result = [];
 
         foreach ($usages as $type => $included) {
+            $price = \GraystackIT\MollieBilling\Support\UsagePrice::of($catalog, $planCode, $interval, $type);
+            $label = $catalog->usageTypeName($type);
+
             $result[$type] = [
-                'label' => $catalog->usageTypeName($type),
+                'label' => $label,
                 'included' => $included,
-                'overage_price' => $catalog->usageOveragePrice($planCode, $interval, $type),
+                'overage_price' => $price?->price,
+                ...(($price?->per ?? 1) > 1 ? [
+                    'overage_per' => $price->per,
+                    'overage_unit' => \GraystackIT\MollieBilling\Support\UsagePrice::unitLabel((string) $type, $label, $price->per),
+                ] : []),
             ];
         }
 
@@ -1383,7 +1408,7 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             return $this->billing_country;
         }
 
-        $persisted = (string) ($this->resolveBillable()?->getBillingCountry() ?? '');
+        $persisted = (string) ($this->lockedBillable()?->getBillingCountry() ?? '');
 
         return $persisted !== '' ? $persisted : $this->billing_country;
     }
@@ -1395,9 +1420,19 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             return $this->vat_number;
         }
 
-        $billable = $this->resolveBillable();
+        $billable = $this->lockedBillable();
 
         return $billable instanceof Model ? ($billable->vat_number ?? null) : $this->vat_number;
+    }
+
+    /**
+     * The billable a locked checkout takes its tax data from, read once per request: every
+     * plan card asks for the country. Only for reading that data, which a locked checkout
+     * never writes; whatever changes the billable resolves it afresh.
+     */
+    private function lockedBillable(): ?Billable
+    {
+        return $this->lockedBillable ??= $this->resolveBillable();
     }
 
     /**
@@ -1548,12 +1583,43 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
             $this->validateVatNumberLive($vat);
         }
 
-        // An addon ticked before may not be sold in the new country.
-        $ticked = $this->addon_codes;
+        // The plan chosen and the addons ticked before may not be sold in the new country.
+        $before = [$this->plan_code, $this->addon_codes];
+        $this->settlePlanForCountry();
+        $this->interval = $this->firstOfferedInterval($this->plan_code, $this->interval);
         $this->dropAddonsNotSoldInSelection();
 
-        if ($this->addon_codes !== $ticked) {
+        // Without a plan there is nothing to judge a code against; picking one does it.
+        if ($this->plan_code !== '' && [$this->plan_code, $this->addon_codes] !== $before) {
             $this->refreshCouponAfterSelectionChange();
+        }
+    }
+
+    /**
+     * Keep the chosen plan on one that is sold in the customer's country.
+     *
+     * The plan the link asked for is taken as soon as its country is chosen — also in place of
+     * another one, because as long as `requestedPlan` stands nobody has chosen that one: it was
+     * selected here, for the country guessed before. Otherwise one that is not sold is dropped.
+     * A single plan on offer is selected: there is no choice to make, its card is not
+     * clickable, and the validator would refuse the form without a plan.
+     */
+    private function settlePlanForCountry(): void
+    {
+        $plans = $this->plans();
+
+        if ($this->requestedPlan !== null && array_key_exists($this->requestedPlan, $plans)) {
+            $this->plan_code = $this->requestedPlan;
+
+            return;
+        }
+
+        if ($this->plan_code !== '' && ! array_key_exists($this->plan_code, $plans)) {
+            $this->plan_code = '';
+        }
+
+        if ($this->plan_code === '' && count($plans) === 1) {
+            $this->plan_code = (string) array_key_first($plans);
         }
     }
 
@@ -1573,6 +1639,9 @@ new #[Layout('mollie-billing::layouts.checkout')] class extends Component {
 
     public function updatedPlanCode(): void
     {
+        // The customer's own choice outranks the link's from here on.
+        $this->requestedPlan = null;
+
         $this->interval = $this->firstOfferedInterval($this->plan_code, $this->interval);
         $this->dropAddonsNotSoldInSelection();
         $this->refreshCouponAfterSelectionChange();

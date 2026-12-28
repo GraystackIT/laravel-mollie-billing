@@ -62,6 +62,11 @@ class SingleChargeHandler
         $this->support->ensureBillingCountry($billable);
 
         $lineItems = (array) ($metadata['line_items'] ?? []);
+
+        if ($type === 'overage') {
+            $lineItems = $this->overageLines($payment, $billable, $lineItems);
+        }
+
         if (empty($lineItems)) {
             // No `line_items` metadata means a payment created before this package
             // version — in flight across an upgrade. All it carries is Mollie's
@@ -279,6 +284,56 @@ class SingleChargeHandler
      * snapshot existed).
      */
     /**
+     * The lines of an overage charge, complete again.
+     *
+     * The metadata carries them without `code` and `label`, or — where they would not have
+     * fitted — not at all (`ChargeUsageOverageDirectly::paymentMetadata()`); then the
+     * snapshot has them. It is the snapshot of this payment when it names it, or when it is
+     * still waiting to learn its payment's id and the amounts agree: a payment can be paid
+     * before the lost answer to its creation has been reconciled.
+     *
+     * @param  array<int, array<string, mixed>>  $lineItems
+     * @return array<int, array<string, mixed>>
+     */
+    private function overageLines(object $payment, Billable $billable, array $lineItems): array
+    {
+        $snapshot = $this->overageSnapshotFor($payment, $billable);
+
+        if ($lineItems === []) {
+            if ($snapshot === null) {
+                $pending = (array) ($billable->getBillingSubscriptionMeta()[ChargeUsageOverageDirectly::META_KEY] ?? []);
+
+                if (empty($pending['payment_id'])
+                    && (int) ($pending['amount_gross'] ?? 0) === $this->support->amountFromMolliePayment($payment)
+                ) {
+                    $snapshot = $pending;
+                }
+            }
+
+            $recorded = array_values(array_filter((array) ($snapshot['line_items'] ?? []), 'is_array'));
+
+            // Only lines that account for the charge. Anything else is left to the caller's
+            // fallback, which books the amount that was paid.
+            if ((int) array_sum(array_column($recorded, 'total_net')) === (int) ($snapshot['amount_net'] ?? 0)) {
+                $lineItems = $recorded;
+            }
+        }
+
+        // The label as it was written when the charge was made: a webhook has no customer whose
+        // language it could be written in. By type, so the order does not matter.
+        $labels = array_column((array) ($snapshot['line_items'] ?? []), 'label', 'type');
+
+        return array_map(static function (array $line) use ($labels): array {
+            $type = (string) ($line['type'] ?? '');
+
+            return $type === '' ? $line : $line + [
+                'code' => $type,
+                'label' => $labels[$type] ?? app(ChargeUsageOverageDirectly::class)->overageLabel($type),
+            ];
+        }, $lineItems);
+    }
+
+    /**
      * The usage period of each line, from the snapshot of this payment's cycle.
      *
      * The payment's metadata carries the lines without their periods (Mollie caps it at
@@ -428,30 +483,13 @@ class SingleChargeHandler
                 continue;
             }
 
-            $usageType = (string) ($line['type'] ?? $line['code'] ?? '');
-            $quantity = (int) ($line['quantity'] ?? 0);
-
-            if ($usageType === '' || $quantity <= 0) {
-                continue;
-            }
-
             try {
-                $this->walletService->credit($billable, $usageType, $quantity, 'overage_settlement');
-
-                // Units billed from a deferred-overage record are paid for now, so the
-                // record goes with them — see WalletUsageService::consumeDeferredOverage().
-                if (($line['deferred_price'] ?? false) === true && $billable instanceof Model) {
-                    $wallet = $billable->getWallet($usageType);
-
-                    if ($wallet !== null) {
-                        WalletUsageService::consumeDeferredOverage($wallet, $quantity, (int) ($line['unit_price_net'] ?? 0));
-                    }
-                }
+                $this->walletService->creditOverageLine($billable, $line, 'overage_settlement');
             } catch (\Throwable $e) {
                 Log::error('Wallet credit after a paid overage charge failed — negative balance stays and would be charged again', [
                     'billable' => $billable instanceof Model ? $billable->getKey() : null,
-                    'usage_type' => $usageType,
-                    'quantity' => $quantity,
+                    'usage_type' => $line['type'] ?? $line['code'] ?? null,
+                    'quantity' => $line['quantity'] ?? null,
                     'error' => $e->getMessage(),
                 ]);
             }

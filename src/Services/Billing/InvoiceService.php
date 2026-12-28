@@ -29,6 +29,7 @@ use GraystackIT\MollieBilling\Exceptions\RefundExceedsLineAmountException;
 use GraystackIT\MollieBilling\Models\BillingInvoice;
 use GraystackIT\MollieBilling\Services\Vat\CountryMatchService;
 use GraystackIT\MollieBilling\Services\Vat\VatCalculationService;
+use GraystackIT\MollieBilling\Support\UsagePrice;
 use GraystackIT\MollieBilling\Support\BillingMoney;
 use GraystackIT\MollieBilling\Support\BillingRoute;
 use GraystackIT\MollieBilling\Support\Concerns\MutatesBillingMeta;
@@ -1294,7 +1295,10 @@ class InvoiceService
             // have quantity > 1 with a rounded total (3 seats × 283 ≠ 850), so
             // collapse those to a single unit carrying the true total — otherwise
             // the document total drifts a few cents from amount_net/amount_gross.
-            if ($qty !== 1 && $qty * $netUnit !== $lineNet) {
+            // So does a price per quantity (`unit_price_per`), whatever the quantity is.
+            $pricedPerQuantity = UsagePrice::describeLine($item, $currency);
+
+            if ($pricedPerQuantity !== null || ($qty !== 1 && $qty * $netUnit !== $lineNet)) {
                 $qty = 1;
                 $netUnit = $lineNet;
             }
@@ -1303,6 +1307,7 @@ class InvoiceService
             // statement, the text optional. Joined on one line: the template escapes
             // the description and prints no line breaks.
             $description = implode(' · ', array_filter([
+                $pricedPerQuantity,
                 is_string($item['description'] ?? $item['billing_period'] ?? null)
                     ? trim((string) ($item['description'] ?? $item['billing_period']))
                     : null,
@@ -2225,6 +2230,7 @@ class InvoiceService
                 'label' => (string) ($line['label'] ?? ($line['kind'] ?? 'Line')),
                 'quantity' => (int) ($line['quantity'] ?? 1),
                 'unit_price_net' => (int) ($line['unit_price_net'] ?? $netLine),
+                ...(isset($line[UsagePrice::PER_KEY]) ? [UsagePrice::PER_KEY => (int) $line[UsagePrice::PER_KEY]] : []),
                 'amount_net' => $netLine,
                 'vat_rate' => $lineRate,
                 'vat_amount' => $vatLine,

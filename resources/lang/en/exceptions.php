@@ -18,6 +18,8 @@ return [
     'seat_count_exceeds_maximum' => ':requested seats exceed the maximum of :max.',
     'seat_downgrade_required' => 'This plan includes :included seats, but :used are in use. Reduce the seats first.',
     'hidden_plan_not_selectable' => 'The plan :plan cannot be selected.',
+    'plan_not_sold_in_country' => 'The plan :plan is not available in :country.',
+    'plan_country_unknown' => 'The plan :plan is only available in certain countries. Please add your billing address first.',
     'interval_not_offered' => ':code is not offered with this billing interval (:interval).',
     'addon_not_allowed' => 'The add-on :addon is not available on the plan :plan.',
     'addon_not_sold_in_country' => 'The add-on :addon is not available in :country.',

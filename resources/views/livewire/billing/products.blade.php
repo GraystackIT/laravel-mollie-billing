@@ -330,6 +330,13 @@ new class extends Component {
                 'usage_label' => $catalog->productUsageType($code) !== null
                     ? $catalog->usageTypeName((string) $catalog->productUsageType($code))
                     : null,
+                // One of them, next to the price of one ("pro Token").
+                'usage_unit' => $catalog->productUsageType($code) !== null
+                    ? \GraystackIT\MollieBilling\Support\UsagePrice::unitLabel(
+                        (string) $catalog->productUsageType($code),
+                        $catalog->usageTypeName((string) $catalog->productUsageType($code)),
+                    )
+                    : null,
                 'quantity' => $catalog->productQuantity($code),
                 // Opt-in per product (`show_unit_price`): the price of one unit, divided
                 // from the total shown beside it — gross or net exactly as that total is.
@@ -532,7 +539,7 @@ new class extends Component {
                                             <span class="text-2xl font-bold tabular-nums tracking-tight" dusk="product-price-{{ $product['code'] }}">{{ BillingMoney::format($product['price_net']) }}</span>
                                         </div>
                                         @if ($product['unit_price'])
-                                            <flux:text class="text-xs tabular-nums text-zinc-500 dark:text-zinc-400" dusk="product-unit-price-{{ $product['code'] }}">{{ __('billing::portal.products.unit_price', ['price' => $product['unit_price'], 'unit' => $product['usage_label'] ?? $product['usage_type']]) }}</flux:text>
+                                            <flux:text class="text-xs tabular-nums text-zinc-500 dark:text-zinc-400" dusk="product-unit-price-{{ $product['code'] }}">{{ __('billing::portal.products.unit_price', ['price' => $product['unit_price'], 'unit' => $product['usage_unit']]) }}</flux:text>
                                         @endif
                                         <flux:text class="text-xs text-zinc-400">{{ $reverseCharge ? __('billing::portal.prices_excl_vat') : __('billing::portal.prices_incl_vat') }}</flux:text>
                                     </div>

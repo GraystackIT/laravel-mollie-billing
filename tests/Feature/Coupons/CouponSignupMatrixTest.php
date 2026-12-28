@@ -1165,6 +1165,9 @@ it('Recurring on a trial signup: an extended trial keeps the window it was grant
 });
 
 it('SinglePayment at 100% on a trial signup: the day after the trial shows the paid charge, not the passed free one', function (): void {
+    // "Three hours later" below has to be the same day, also when the suite runs at night.
+    $this->travelTo(BillingTime::nowUtc()->setTime(9, 0));
+
     app(CouponService::class)->create([
         'code' => 'TRYFREE',
         'name' => 'First paid month free',

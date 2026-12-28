@@ -33,19 +33,7 @@ final class AddonCountries
      */
     public static function sells(SubscriptionCatalogInterface $catalog, string $addonCode, ?string $country): bool
     {
-        $countries = self::of($catalog, $addonCode);
-
-        if ($countries === []) {
-            return true;
-        }
-
-        foreach ($countries as $sold) {
-            if (CountryResolver::sameCountry($sold, $country)) {
-                return true;
-            }
-        }
-
-        return false;
+        return CountryResolver::listCovers(self::of($catalog, $addonCode), $country);
     }
 
     /**

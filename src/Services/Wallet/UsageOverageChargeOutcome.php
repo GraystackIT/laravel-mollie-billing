@@ -17,6 +17,12 @@ enum UsageOverageChargeOutcome: string
     /** No negative balance and no pending snapshot — there was nothing to bill. */
     case NothingToCharge = 'nothing_to_charge';
 
+    /**
+     * Overage is owed, but less than `minimum_overage_charge_net`: no payment, no snapshot,
+     * and the units stay on the wallet — see ChargeUsageOverageDirectly::isBelowMinimum().
+     */
+    case BelowMinimum = 'below_minimum';
+
     /** A Mollie payment was created. The BillingInvoice follows via the webhook. */
     case Charged = 'charged';
 

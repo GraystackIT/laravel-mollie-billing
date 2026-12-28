@@ -138,9 +138,33 @@ class PrepareUsageOverageJob implements ShouldQueue, ShouldBeUnique
             ])
             ->whereNotNull('subscription_ends_at')
             ->where('subscription_ends_at', '<', BillingTime::nowUtc())
-            ->chunkById(200, function ($billables): void {
+            ->chunkById(200, function ($billables) use ($chargeService): void {
                 foreach ($billables as $billable) {
                     try {
+                        // What is still open is collected now: there is no later charge, and
+                        // the plan is still there to price it. It covers what was used after
+                        // the last sweep and what that sweep held back below the minimum.
+                        // Must not keep the subscription from expiring.
+                        if ($billable->getBillingSubscriptionSource() === SubscriptionSource::Mollie->value
+                            && $billable->hasMollieMandate()
+                        ) {
+                            rescue(function () use ($billable, $chargeService): void {
+                                $this->safeCharge($billable, $chargeService);
+                                // An earlier charge may hold the slot, for days with a direct
+                                // debit: pass 3 collects the rest once it is through.
+                                $chargeService->setAsideAfterEnd($billable);
+                            });
+
+                            // The payment takes a round trip per row, long enough for the
+                            // customer to have resumed or bought again.
+                            $billable->refresh();
+                            $endsAt = $billable->getBillingSubscriptionEndsAt();
+
+                            if ($endsAt === null || $endsAt->isFuture()) {
+                                continue;
+                            }
+                        }
+
                         // The plan-scoped fields go with the subscription. Leaving the
                         // plan code behind kept FeatureAccess resolving its features
                         // after access had ended — and FeatureAccess is a catalog
@@ -210,7 +234,8 @@ class PrepareUsageOverageJob implements ShouldQueue, ShouldBeUnique
                 }
             });
 
-        // ── Pass 3: retry overage charges whose creation never reached Mollie ──
+        // ── Pass 3: charges that wait — for the slot, or for a second attempt ──
+        // Retry overage charges whose creation never reached Mollie.
         // A snapshot that already carries a `payment_id` is skipped: the payment
         // exists and its outcome belongs to the webhook (paid → invoice + markers
         // cleared, failed → SingleChargeHandler dispatches the retry itself).
@@ -227,6 +252,13 @@ class PrepareUsageOverageJob implements ShouldQueue, ShouldBeUnique
                     // read, or one failed `dispatch()` against an unreachable queue, stopped
                     // every higher id from being retried at all, silently, for a whole day.
                     try {
+                        // What a subscription still owed when it expired during another
+                        // charge. Whatever the status is by now: the customer may have
+                        // bought again. Refused while that charge is still on its way.
+                        if ($chargeService->linesAfterEnd($billable) !== [] && $billable->hasMollieMandate()) {
+                            $this->safeCharge($billable, $chargeService);
+                        }
+
                         $meta = $billable->getBillingSubscriptionMeta();
 
                         if (($meta['usage_overage_status'] ?? null) !== ChargeUsageOverageDirectly::STATUS_PENDING) {
@@ -683,9 +715,10 @@ class PrepareUsageOverageJob implements ShouldQueue, ShouldBeUnique
             }
         }
 
-        // A debt standing from an earlier cycle is not on a wallet. Whether it is due is
-        // `handle()`'s decision; whether there is anything to ask about is this one.
-        if (! $hasOverage && $chargeService->deferredDebtLines($billable) === []) {
+        // A debt standing from an earlier cycle is not on a wallet, nor is what an expired
+        // subscription still owes. Whether it is due is `handle()`'s decision; whether there
+        // is anything to ask about is this one.
+        if (! $hasOverage && $chargeService->deferredDebtLines($billable) === [] && $chargeService->linesAfterEnd($billable) === []) {
             return;
         }
 

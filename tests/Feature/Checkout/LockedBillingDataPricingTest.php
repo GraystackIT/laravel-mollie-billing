@@ -201,3 +201,34 @@ it('does not let a VIES-confirmed form number lend reverse charge to a different
     expect($component->instance()->showsNetPrices())->toBeFalse()
         ->and($component->instance()->totals(app(VatCalculationService::class))['gross'])->toBe(3570);
 });
+
+it('asks for the persisted country once, however many plans are sold by country', function (): void {
+    $plan = config('mollie-billing-plans.plans.pro');
+    $customerReads = function (int $plans) use ($plan): int {
+        config()->set('mollie-billing-plans.plans', collect(range(1, $plans))->mapWithKeys(fn (int $i): array => [
+            "plan{$i}" => [...$plan, 'name' => "Plan {$i}", 'countries' => ['AT'], 'feature_keys' => ['reports']],
+        ])->all());
+        config()->set('mollie-billing-plans.features', ['reports' => ['name' => 'Reports', 'countries' => ['AT']]]);
+        TestBillable::query()->delete();
+        lockedCheckoutBillable();
+        $component = Livewire::test('mollie-billing::checkout');
+        $checkout = $component->instance();
+
+        $reads = 0;
+        $counting = true;
+        Illuminate\Support\Facades\DB::listen(function ($query) use (&$reads, &$counting): void {
+            $reads += (int) ($counting && str_contains($query->sql, 'from "'.(new TestBillable)->getTable().'"'));
+        });
+        $component->set('interval', 'yearly');
+        $offered = $checkout->plans();
+        $counting = false;
+
+        expect($component->instance()->billing_locked)->toBeTrue()
+            ->and($offered)->toHaveCount($plans)
+            ->and($checkout->planFeatures('plan1'))->toHaveCount(1);
+
+        return $reads;
+    };
+
+    expect($customerReads(20))->toBe($customerReads(2));
+});

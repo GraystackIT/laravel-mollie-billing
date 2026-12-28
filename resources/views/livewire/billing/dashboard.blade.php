@@ -927,6 +927,8 @@ new class extends Component {
             </div>
         @endif
 
+        <x-mollie-billing::overage-minimum :billable="$billable" />
+
         {{-- Recent invoices --}}
         <div class="space-y-4">
             <div class="flex items-center justify-between">

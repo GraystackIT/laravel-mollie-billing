@@ -146,7 +146,7 @@ sequenceDiagram
     participant CS as CreateSubscription
 
     U->>SC: plan, interval, addons, seats, coupon, amount_gross
-    Note over SC: refuses hidden plans, unsold intervals, a past-due billable that owes, an uninvoiceable country, an activation in flight
+    Note over SC: refuses hidden plans, plans and addons not sold in the billing country, unsold intervals, a past-due billable that owes, an uninvoiceable country, an activation in flight
     SC->>M: CreateCustomerRequest via MollieCustomerResolver, only if no customer yet
     SC->>M: CreatePaymentRequest, sequenceType first, metadata type subscription
     SC-->>U: checkout_url, event CheckoutStarted
@@ -853,7 +853,7 @@ sequenceDiagram
     rect rgb(235, 235, 235)
     Note over US,V: phase 1, decide, nothing sent
     US->>V: validate a SubscriptionChangeContext
-    Note over V: hidden plan, unsold interval, seats, addons, wallet usage, mandate, no change pending, period not lapsed
+    Note over V: hidden plan, plan or addon not sold in the billing country, unsold interval, seats, addons, wallet usage, mandate, no change pending, period not lapsed
     US->>US: coupons validated, ProrataComposer builds charge and refund lines from a PlanChangeIntent
     US->>US: a recurring code: CouponService recurringMarkerFor builds the marker phase 3 will write, carried on the PlanChangeIntent
     end
@@ -1152,7 +1152,9 @@ flowchart TD
     F --> H["night before the renewal, or before a cancelled subscription ends:<br/>PrepareUsageOverageJob cases A and B"]
     H --> I{"a charge already in flight"}
     I -->|"yes"| J["skipped, one overage charge at a time"]
-    I -->|"no"| K["ChargeUsageOverageDirectly handle<br/>lines from the negative wallets<br/>snapshot usage_overage with the usage period, status pending"]
+    I -->|"no"| I2{"below minimum_overage_charge_net<br/>no standing debt, the subscription has not ended,<br/>and the plan has overage for every type owed"}
+    I2 -->|"yes"| I3["BelowMinimum: no payment, no snapshot<br/>units stay on the wallet with price and usage period, the next quota pays for them<br/>the rest adds up until the minimum is met"]
+    I2 -->|"no"| K["ChargeUsageOverageDirectly handle<br/>lines from the negative wallets<br/>snapshot usage_overage with the usage period, status pending"]
     K --> L["Mollie CreatePaymentRequest, recurring, type overage<br/>idempotency key on the dunning cycle and the payment before it<br/>moved on by each 4xx refusal, snapshot key_refusals"]
     L -.->|"4xx refusal, MollieRefusal isDefinite"| L1["nothing charged, known: no payment_unknown_at<br/>refusal counted, snapshot stays pending without id<br/>RetryUsageOverageChargeJob ladder, then nightly pass 3"]
     L1 --> L
@@ -1181,8 +1183,9 @@ flowchart TD
   settles: every snapshot line carries its usage period from its first charge on, so a SEPA
   payment that settles after the renewal, a retry created in the next period and a standing debt
   collected later together with new overage are each invoiced line by line for the period they
-  charge. The payment's metadata carries the lines without periods (1024-byte cap); the webhook
-  takes them from the snapshot. A payment from before the upgrade is dated by Mollie's
+  charge. The payment's metadata carries the lines without periods and labels, and
+  no lines at all where they would exceed Mollie's 1024 bytes; the webhook completes them from
+  the snapshot (`SingleChargeHandler::overageLines()`). A payment from before the upgrade is dated by Mollie's
   `createdAt`.
 - **A create-payment call that never came back** leaves a snapshot without a payment id
   (`payment_unknown_at`). It is not retried blindly beyond Mollie's one-hour idempotency
@@ -1214,13 +1217,30 @@ flowchart TD
   excess an earlier change left with its price — is carried, not billed again
   (`WalletPlanChangeAdjuster::carriedDebtUnits()`), and `PreviewService` quotes the excess
   without it, so the screen shows what the change bills. While another overage charge holds
-  the slot (`ChargeUsageOverageDirectly::chargeIsInFlight()`), `handleExplicit()` refuses and
+  the slot (`ChargeUsageOverageDirectly::slotIsTaken()`: a payment on its way, or a charge
+  Mollie refused that waits for its retry), `handleExplicit()` refuses and
   the excess stays on the wallet for the next sweep; the preview says so
   (`usageOverageAwaitsChargeInFlight`). Without a mandate an excess the new plan cannot
   absorb is not charged later: `ValidateSubscriptionChange::validateWalletUsage()` refuses
   the change (`DowngradeRequiresMandateException`, also when a scheduled change is applied),
   and the preview runs the same check (`assertUnresolvedOverageIsChargeable()`), flags
   `usageOverageRequiresMandate` and blocks the change.
+- **Units priced per quantity that come to 0.00** are held back with their price and period, or let
+  go where the plan has no overage for the type (`settleUnitsWorthNothing()`, before every charge
+  from the wallets; at a plan change `recordedUnitsDue()`).
+- **An excess below `minimum_overage_charge_net`** is not charged by the change either: it goes back
+  on the wallet with the old plan's price, and the preview says so (`usageOverageBelowMinimum`).
+  Where the new plan has no overage for the type it is charged with the change all the same
+  (`usageOverageDueWithChange`), together with what earlier periods held back — carried on, it
+  would never reach the minimum and refuse the customer all usage.
+- **At the end of a subscription** what is open is charged whatever the amount: by the expiry
+  (pass 1 of `PrepareUsageOverageJob`, before it wipes the plan), or at once by an immediate
+  cancellation. The night before the end the minimum still applies, so what it holds back and the
+  usage of the last day are one payment. While another overage payment is in flight — the direct
+  debit of the night before — there is no slot for a second one: the rest leaves the wallet with its
+  price and period (`ChargeUsageOverageDirectly::setAsideAfterEnd()`, `subscription_meta.usage_overage_after_end`),
+  and pass 3 charges it the first night the slot is free. Without a mandate the units stay on the
+  wallet and the quota of a later subscription pays for them.
 - **Immediate cancellation** charges the open overage at once ([15](#15-cancellation-resubscribe-expiry)),
   for a period that ends with the cancellation day, not with the billing date it never
   reaches (`ChargeUsageOverageDirectly::currentUsagePeriodEnd()`: bound 00:00 UTC of the
@@ -1449,12 +1469,13 @@ flowchart TD
     N -->|"mollie"| P["CreateSubscription: a NEW Mollie subscription<br/>CreateSubscriptionRequest, start at the paid period's end or the trial end<br/>running coupon marker honoured"]
     O --> Q["event SubscriptionResumed<br/>no wallet credit for the restored period, its units are still there"]
     P --> Q
-    L -->|"ends_at passes"| R["PrepareUsageOverageJob pass 1<br/>status expired, source none, plan, interval, addons wiped<br/>event SubscriptionExpired"]
+    L -->|"ends_at passes"| R["PrepareUsageOverageJob pass 1<br/>open overage of a Mollie subscription charged, whatever the amount<br/>status expired, source none, plan, interval, addons wiped<br/>event SubscriptionExpired"]
     R --> S["RequireActiveSubscription sends the user to checkout<br/>a new checkout starts again at flow 1 or 2"]
 ```
 
 - A cancelled Mollie subscription whose period ends tomorrow gets its last overage charge
-  from the nightly pass ([11](#11-usage-and-overage)).
+  from the nightly pass ([11](#11-usage-and-overage)). What is used after it, or was below the
+  minimum, is charged when the subscription expires.
 - `ResubscribeSubscription` refuses while a country mismatch is open
   (`InvalidSubscriptionStateException`).
 - A resume leaves one subscription at Mollie: it is serialised with every other change by
@@ -1697,7 +1718,7 @@ Registered in `MollieBillingServiceProvider::registerScheduledJobs()`; all times
 
 | Job | Schedule | What it does |
 |---|---|---|
-| `PrepareUsageOverageJob` | daily, `overage_job_time` (02:00) | Pass 1: expire subscriptions whose `subscription_ends_at` passed (`SubscriptionExpired`). Pass 2: per billable — overage charge the night before a renewal or an end; period turnover for Local subscriptions and deferred charges; end the deferral of a deactivated 100 % coupon. Pass 3: `RetryUsageOverageChargeJob` for charges that never reached Mollie. Pass 4: auto-cancel after `past_due_max_days`. Pass 5: `ApplyScheduledChangesJob` for due changes. |
+| `PrepareUsageOverageJob` | daily, `overage_job_time` (02:00) | Pass 1: charge what subscriptions whose `subscription_ends_at` passed still owe in overage, and expire them (`SubscriptionExpired`). Pass 2: per billable — overage charge the night before a renewal or an end; period turnover for Local subscriptions and deferred charges; end the deferral of a deactivated 100 % coupon. Pass 3: charge what an expired subscription still owed when another overage payment was in flight, once that is through; `RetryUsageOverageChargeJob` for charges that never reached Mollie. Pass 4: auto-cancel after `past_due_max_days`. Pass 5: `ApplyScheduledChangesJob` for due changes. |
 | `ProcessTrialLifecycleJob` | daily, `trial_lifecycle_job_time` (02:05) | `TrialEndingSoonNotification`; lapsed trials → `past_due` (`TrialExpired`, `TrialExpiredNotification`); a trial whose first charge a discount defers past its end → `active` (`TrialConverted`, period from the trial end, full quota). |
 | `PruneProcessedWebhooksJob` | monthly, 1st, 03:00 | Deletes webhook rows older than 180 days. |
 | `PruneBillingAuditJob` | monthly, 1st, 03:30 — only when `audit.retention_days` is set | Deletes the package's own audit rows past retention. |

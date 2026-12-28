@@ -42,6 +42,7 @@ it('makes every exception a screen can show translatable', function (string $cla
     'NonEuCountryException',
     'PastDueExpansionNotAllowedException',
     'PendingPaymentForAnotherOrderException',
+    'PlanNotSoldInCountryException',
     'PreviousSubscriptionStillRunningException',
     'RefundExceedsInvoiceAmountException',
     'RefundExceedsLineAmountException',

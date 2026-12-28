@@ -74,11 +74,12 @@ class CheckoutOptionsMatrixTest extends BrowserTestCase
                 'currency' => BillingMoney::symbol(), 'price' => BillingMoney::numberFromMinor(660), 'unit' => __('billing::checkout.seat_unit'),
             ]));
 
-            // plans.intervals.included_usages, usage_overage_prices (0.07 + 19 % = 0.08)
+            // plans.intervals.included_usages, usage_overage_prices (0.07 + 19 % = 0.08).
+            // The quota is named in the plural, the price of one unit in the singular.
             $browser->assertSee(__('billing::checkout.usage_included', ['count' => '10', 'type' => 'Tokens']));
             $browser->assertSee(__('billing::checkout.quota_extra_price', [
-                'currency' => BillingMoney::symbol(), 'price' => BillingMoney::numberFromMinor(8), 'unit' => 'Tokens',
-            ]));
+                'currency' => BillingMoney::symbol(), 'price' => BillingMoney::numberFromMinor(8), 'unit' => 'Token',
+            ]))->assertDontSee('/Tokens');
 
             // plans.feature_keys, features.name, features.description, features.visible
             $browser->assertSee('Matrix Reports')->assertDontSee('Matrix Internal Flag');

@@ -14,6 +14,8 @@ use GraystackIT\MollieBilling\Exceptions\UsageLimitExceededException;
 use GraystackIT\MollieBilling\Facades\MollieBilling;
 use GraystackIT\MollieBilling\Notifications\UsageThresholdNotification;
 use GraystackIT\MollieBilling\Support\BillingTime;
+use GraystackIT\MollieBilling\Support\OverageLines;
+use GraystackIT\MollieBilling\Support\UsagePrice;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -211,6 +213,38 @@ class WalletUsageService
     }
 
     /**
+     * Give the units of a charged overage line back to the wallet: they have been paid for,
+     * or stand as a receivable from now on.
+     *
+     * Those that came from the deferred-overage record leave it first. The credit cuts the
+     * record down to the balance it leaves, so done the other way round it took units that
+     * were recorded while the payment was on its way.
+     *
+     * @param  array<string, mixed>  $line
+     */
+    public function creditOverageLine(Billable $billable, array $line, string $reason): void
+    {
+        $type = (string) ($line['type'] ?? $line['code'] ?? '');
+        $quantity = (int) ($line['quantity'] ?? 0);
+
+        if ($type === '' || $quantity <= 0) {
+            return;
+        }
+
+        DB::transaction(function () use ($billable, $line, $type, $quantity, $reason): void {
+            $recorded = OverageLines::recordedUnits($line);
+            $wallet = $recorded > 0 ? $billable->getWallet($type)?->refresh() : null;
+
+            if ($wallet !== null) {
+                $price = UsagePrice::fromLine($line);
+                self::consumeDeferredOverage($wallet, $recorded, $price->price, $price->per);
+            }
+
+            $this->credit($billable, $type, $quantity, $reason);
+        });
+    }
+
+    /**
      * Reset a wallet to zero then deposit the given quota. Used when
      * rollover for this usage type is disabled — the wallet is brought
      * to exactly the plan's included quota on each renewal.
@@ -305,6 +339,9 @@ class WalletUsageService
      */
     public const DEBT_DEFERRED_REASON = 'overage_debt_deferred';
 
+    /** Overage that rounds to 0.00 and that no further usage can join: not charged at all. */
+    public const WORTH_NOTHING_REASON = 'overage_worth_nothing';
+
     /**
      * Transaction reasons that represent bookkeeping, not real consumption.
      */
@@ -317,6 +354,10 @@ class WalletUsageService
         'plan_change_credit',
         'plan_change_upgrade',
         'plan_change_downgrade',
+        // Units the adjuster took off the wallet and had to put back as debt: used once,
+        // counted when they were used.
+        'plan_change_pending_overage',
+        'plan_change_excess_uncharged',
         'subscription_activation',
         'subscription_renewal',
         'subscription_renewal_rollover',
@@ -329,6 +370,7 @@ class WalletUsageService
         'overage_settlement',
         // The same units leaving the wallet unpaid, to be collected as money later.
         self::DEBT_DEFERRED_REASON,
+        self::WORTH_NOTHING_REASON,
     ];
 
     /**
@@ -451,6 +493,13 @@ class WalletUsageService
     // entries in the wallet meta, and `ChargeUsageOverageDirectly` bills them first and
     // at that price.
     //
+    // The same goes for overage held back below `minimum_overage_charge_net`: by the time it
+    // is charged, the plan and the period may both be others. The period the units were used
+    // in is therefore recorded with the price. Entries at one price are kept as ONE, over the
+    // span of their periods: every entry becomes a line, a line is rounded on its own, and a
+    // customer who uses 0.4 ct a month would never owe anything — while the lines of a year
+    // would not fit into the payment's metadata.
+    //
     // The record never outlives the debt: every reader sees it clamped to the current
     // negative balance (oldest entries first), and every credit/reset rewrites it.
 
@@ -463,7 +512,9 @@ class WalletUsageService
      * Clamped to the wallet's current debt: a wallet at −30 with 97 recorded units owes
      * 30 of them, and a wallet at zero or above owes none.
      *
-     * @return list<array{quantity:int,unit_price_net:int}>
+     * A price per quantity carries `unit_price_per` as well, see {@see UsagePrice}.
+     *
+     * @return list<array{quantity:int,unit_price_net:int,unit_price_per?:int,period_start?:string,period_end?:string}>
      */
     public static function getDeferredOverage(WalletModel $wallet): array
     {
@@ -482,13 +533,13 @@ class WalletUsageService
             }
 
             $quantity = min($owed, (int) ($entry['quantity'] ?? 0));
-            $unitPrice = (int) ($entry['unit_price_net'] ?? 0);
+            $price = UsagePrice::fromLine((array) $entry);
 
-            if ($quantity <= 0 || $unitPrice <= 0) {
+            if ($quantity <= 0 || $price->price <= 0) {
                 continue;
             }
 
-            $entries[] = ['quantity' => $quantity, 'unit_price_net' => $unitPrice];
+            $entries[] = ['quantity' => $quantity, ...$price->toLine(), ...OverageLines::periodOf((array) $entry)];
             $owed -= $quantity;
         }
 
@@ -502,19 +553,48 @@ class WalletUsageService
     }
 
     /**
-     * Record units that were just put back on the wallet as debt, with their price.
+     * Record units that stand on the wallet as debt, with their price and, where it is
+     * known, the period they were used in (ISO 8601).
      *
      * Call it AFTER the withdrawal: the record is clamped to the balance it finds.
      */
-    public static function addDeferredOverage(WalletModel $wallet, int $quantity, int $unitPriceNet): void
-    {
+    public static function addDeferredOverage(
+        WalletModel $wallet,
+        int $quantity,
+        int $unitPriceNet,
+        int $unitPricePer = 1,
+        ?string $periodStart = null,
+        ?string $periodEnd = null,
+    ): void {
         if ($quantity <= 0 || $unitPriceNet <= 0) {
             return;
         }
 
+        $price = new UsagePrice($unitPriceNet, $unitPricePer);
+        $period = OverageLines::periodOf(['period_start' => $periodStart, 'period_end' => $periodEnd]);
         $meta = (array) $wallet->meta;
         $stored = array_values((array) ($meta[self::DEFERRED_OVERAGE_META_KEY] ?? []));
-        $stored[] = ['quantity' => $quantity, 'unit_price_net' => $unitPriceNet];
+        $merged = false;
+
+        foreach ($stored as $index => $entry) {
+            if (! UsagePrice::fromLine((array) $entry)->equals($price)) {
+                continue;
+            }
+
+            $stored[$index] = [
+                'quantity' => (int) ($entry['quantity'] ?? 0) + $quantity,
+                ...$price->toLine(),
+                ...OverageLines::span(OverageLines::periodOf((array) $entry), $period),
+            ];
+            $merged = true;
+
+            break;
+        }
+
+        if (! $merged) {
+            $stored[] = ['quantity' => $quantity, ...$price->toLine(), ...$period];
+        }
+
         $meta[self::DEFERRED_OVERAGE_META_KEY] = $stored;
         $wallet->meta = $meta;
 
@@ -528,7 +608,7 @@ class WalletUsageService
      * the wallet negative after the settlement credit, and the clamp alone would then
      * re-label those *new* units with the old price.
      */
-    public static function consumeDeferredOverage(WalletModel $wallet, int $quantity, int $unitPriceNet): void
+    public static function consumeDeferredOverage(WalletModel $wallet, int $quantity, int $unitPriceNet, int $unitPricePer = 1): void
     {
         $meta = (array) $wallet->meta;
         $stored = array_values((array) ($meta[self::DEFERRED_OVERAGE_META_KEY] ?? []));
@@ -542,7 +622,7 @@ class WalletUsageService
                 break;
             }
 
-            if ((int) ($entry['unit_price_net'] ?? 0) !== $unitPriceNet) {
+            if (! UsagePrice::fromLine((array) $entry)->equals(new UsagePrice($unitPriceNet, $unitPricePer))) {
                 continue;
             }
 

@@ -198,7 +198,7 @@ class WebhookSupport
         }
 
         return ! $billable->isLocalBillingSubscription()
-            && ($billable->billingOveragePrice($usageType) ?? 0) > 0;
+            && \GraystackIT\MollieBilling\Support\UsagePrice::forBillable($billable, $usageType) !== null;
     }
 
     /**

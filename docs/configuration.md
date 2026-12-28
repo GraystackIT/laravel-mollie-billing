@@ -108,6 +108,7 @@ ISO-3166-1 alpha-2 fallback for the country dropdown when there is no persisted 
 | `currency` | `BILLING_CURRENCY` | ISO-4217 code. Amounts in `mollie-billing-plans.php` and coupons are interpreted in this currency, in its smallest unit. How many minor units make up one major unit is read off the currency itself (`Support\BillingMoney::minorUnitFactor()`), so a 0-decimal currency works: with `JPY`, `2900` is ¥2900 and goes out to Mollie as `2900`, not `29.00`. The admin refund field, the OSS export and `LifecycleSimulator` all scale by the same helper, so a 3-decimal currency such as `KWD` is exact too — `1.500 KWD` is read as 1500 fils. Default: `EUR`. |
 | `currency_symbol` | `BILLING_CURRENCY_SYMBOL` | Optional override for the display symbol used by `Support\BillingMoney` wherever an amount is rendered. Unset (the default) derives the symbol from `currency`: `EUR` → `€`, `USD` → `$`, `GBP` → `£`, anything else → the ISO code followed by a space. Only set this when the derived symbol is wrong for your currency (e.g. `Fr.` for CHF) — a value here applies to the configured currency regardless of which one that is. |
 | `allow_overage_default` | `BILLING_ALLOW_OVERAGE` | Default for `Billable::allowsBillingOverage()`. Overridable per billable. |
+| `minimum_overage_charge_net` | `BILLING_MINIMUM_OVERAGE_CHARGE_NET` | Net amount in minor units (`500` = 5.00) from which overage is charged. Below it there is no payment and no invoice: the units stay on the wallet, are paid out of the next period's quota as far as it reaches, and what is left adds up until the amount is met. What is open when the subscription ends is charged whatever the amount. Default: `0`, every amount is charged. See [Usage billing](usage-billing.md#minimum-amount-for-a-charge). |
 | `plan_change_mode` | `BILLING_PLAN_CHANGE_MODE` | `immediate` / `end_of_period` / `user_choice` — the enum's **backing values**, not its case names. Controls when plan changes are applied. An unrecognised value falls back to `user_choice` and is reported by `billing:check-config`. Default: `user_choice`. |
 | `mollie_api_key` | `BILLING_MOLLIE_KEY` | Mollie API key. Alias for `MOLLIE_KEY` from `mollie/laravel-mollie` — when set, the package propagates it into `mollie.key` at boot so you can keep all settings on the `BILLING_*` prefix. Leave empty to keep using `MOLLIE_KEY` directly. |
 | `mollie_locale` | `BILLING_MOLLIE_LOCALE` | Locale for Mollie hosted pages. `null` lets Mollie auto-detect. |
@@ -382,6 +383,7 @@ Each plan is keyed by its `planCode`.
 | `tier` | Optional integer. Higher = more expensive/larger. Declares plan rank for your own app's use; the package itself never reads it. `billing:check-config` warns when it is absent and when two visible plans share a tier, and errors only when a value is present but not an integer. Up-/downgrade behaviour in `UpdateSubscription` is derived from the prorata amounts, not from `tier`. |
 | `included_seats` | Number of seats included in the base price. `SyncSeats` charges anything above this as additional seats. |
 | `feature_keys` | List of feature keys from the `features` block. Resolved together with addon features by `FeatureAccess`. |
+| `countries` *(optional)* | ISO 3166-1 alpha-2 codes of the countries the plan is sold in. Missing or empty = everywhere. See [Plans sold in certain countries only](#plans-sold-in-certain-countries-only). |
 | `allowed_addons` | Whitelist of addons. Other addons cannot be enabled on this plan. |
 | `intervals` | Required — one block per supported interval (`monthly`, `yearly`). |
 
@@ -395,7 +397,7 @@ Each plan is keyed by its `planCode`.
 | `seat_price_net` | ✓ | Net price per additional seat in cents, or `null` if the plan does not allow seat upgrades. When `null` for every plan/interval in your config, the portal hides the **Seats** sidebar entry and the `/billing/seats` page returns the "not available" callout — there is nothing for the user to change. The server-side guard in `ValidateSubscriptionChange` also rejects explicit seat increases above `included_seats` for plans with `seat_price_net === null`. |
 | `trial_days` *(optional)* | | Trial length in days for this specific interval. Missing or `0` means no trial. Trials only apply on fresh checkout — never on plan changes. See [Trial flow](subscription-lifecycle.md#trial-flow). |
 | `included_usages` | ✓ | Map `usage_type => quantity`. These quantities are credited additively to the wallet on every period rollover (negative balances from prior overage are preserved). |
-| `usage_overage_prices` | ✓ | Map `usage_type => price_in_cents_per_unit`. Charged once a wallet goes negative. Use `false` instead of a price to declare that a quota deliberately has no overage — see below. |
+| `usage_overage_prices` | ✓ | Map `usage_type => price_in_cents_per_unit`, or `['price' => 10, 'per' => 100_000]` for a price below one cent (10 ct per 100,000 units). Charged once a wallet goes negative. Use `false` instead of a price to declare that a quota deliberately has no overage — see below. |
 
 > **Important:** `included_usages`, `usage_overage_prices`, and `trial_days` live **inside** each `intervals.{monthly|yearly}` block, not at plan level. `SubscriptionCatalogInterface` lookups are always keyed by `(planCode, interval)`.
 
@@ -456,6 +458,33 @@ app(UpdateSubscription::class)->update($billable, new SubscriptionUpdateRequest(
 The override exists **only** on the typed `SubscriptionUpdateRequest` — as the constructor argument above or via `->withAllowHiddenPlan()`. `SubscriptionUpdateRequest::from()` ignores an `allow_hidden_plan` key in array payloads on purpose: it overrides an authorization check, so an app that forwards `request()->all()` into `update()` must not be able to hand a caller a hidden plan. Once set, it is carried through scheduled and deferred changes so a move that was deliberately allowed is not rejected later when it is applied.
 
 > **Note for custom catalogs:** apps that implement `SubscriptionCatalogInterface` themselves (instead of extending `ConfigSubscriptionCatalog`) must add `visiblePlans()`, `planIsHidden()`, `planOffersInterval()` and `addonOffersInterval()`. The two `*OffersInterval()` methods must answer whether the interval is *sold*, not whether its price is non-zero — a free plan is sold at 0.
+
+### Plans sold in certain countries only
+
+```php
+'austria' => [
+    'name'      => 'Austria',
+    'countries' => ['AT'],
+    'intervals' => ['monthly' => ['base_price_net' => 2900]],
+],
+```
+
+- The customer's `billing_country` decides. A customer without one is not sold a restricted plan
+  until the address is complete.
+- Elsewhere the plan is not listed in the checkout and on the plan-change page. In the checkout the
+  list follows the country as it is chosen: a plan picked before is dropped, and one named by
+  `?plan=` is selected as soon as its country is. Where no plan is sold the plan step says so.
+- `StartSubscriptionCheckout`, `UpdateSubscription`, `ScheduleSubscriptionChange` and
+  `UpgradeLocalToMollie` refuse it with `PlanNotSoldInCountryException`. `allowHiddenPlan` does not
+  waive this.
+- Only moving onto a plan is judged. A customer on it stays and is renewed when they move or the
+  list is narrowed, and can still change interval, seats and addons. After the subscription has
+  ended, booking it again is a new sale.
+- `ActivateLocalSubscription` and an access grant (issued by an admin, or redeemed in the portal)
+  are the operator's decision and are not checked. A grant code used in the checkout goes through
+  the checkout's own plan list, as with a hidden plan.
+- A catalog of your own implements `PlanCountryCatalogInterface`; without it every plan is sold
+  everywhere.
 
 ### `usage_types`
 
@@ -523,6 +552,16 @@ Defines the features available in the system. Plans and addons reference these v
 A hidden feature works exactly like a visible one: `MollieBilling::features()`, `@planFeature` and the `billing.feature` middleware all resolve it. Use it for technical feature codes your app gates on that are not a selling point. The admin panel shows hidden features. Only the literal `false` hides; `billing:check-config` rejects any other non-boolean value. A custom catalog implements `featureIsVisible()`, `visiblePlanFeatures()` and `visibleAddonFeatures()`.
 
 A usage type can be hidden from the plan cards the same way, under `usage_types` — see [Hidden usage types](#hidden-usage-types).
+
+**Features in certain countries only.** `countries` lists the ISO 3166-1 alpha-2 codes a feature is unlocked in; missing or empty = everywhere:
+
+```php
+'features' => [
+    'fiscal-export' => ['name' => 'Fiscal export', 'countries' => ['AT', 'DE']],
+],
+```
+
+The plans and addons keep the feature in their `feature_keys`; elsewhere it is not unlocked (`MollieBilling::features()`, `hasPlanFeature()`, `@planFeature`, `billing.feature`) and not listed on the plan and addon cards. The price does not change. The billable's current `billing_country` decides, so unlike a held plan or addon a feature is lost, or gained, the moment the country changes; without a country a restricted feature stays locked. Where only the country keeps a feature locked, the middleware says so instead of asking for an upgrade (`FeatureAccess::lockedByCountry()`). A custom catalog implements `FeatureCountryCatalogInterface`; without it every feature is unlocked everywhere.
 
 `name` / `description` are overridden by translations under `billing::features.<key>.{name,description}` when present. Used by:
 
@@ -688,6 +727,7 @@ Display strings (`name`, `description`) are loaded from language files when a tr
 | `addons.<code>.name` / `description` | `billing::addons.<code>.{name,description}` |
 | `features.<key>.name` / `description` | `billing::features.<key>.{name,description}` |
 | Usage type display | `billing::usages.<type>` |
+| One unit of a usage type, next to a price ("+€0.10/Token") | `billing::usages.<type>_unit`, else the display name |
 | `products.<code>.name` / `description` | `billing::products.<code>.{name,description}` |
 | `product_groups.<key>` | `billing::product_groups.<key>` |
 
@@ -738,7 +778,7 @@ It reports two classes of issues:
   - Plan `allowed_addons` referencing undefined addons
   - Plan `tier` missing or non-integer; `included_seats` invalid; `trial_days` set at plan root (must move into `intervals.{interval}.trial_days`)
   - Interval `base_price_net` / `seat_price_net` missing or negative
-  - Addon `countries` that is not a list of uppercase ISO-3166-1 alpha-2 codes
+  - Plan, addon or feature `countries` that is not a list of uppercase ISO-3166-1 alpha-2 codes
   - Addon interval `price_net` missing (also next to a `seat_price_net`), addon `seat_price_net` negative or not an integer, addon `included_seats` negative
   - Plan / addon defining an unknown interval (only `monthly` and `yearly` are recognised)
   - Product `group` referencing an undefined product group
@@ -758,7 +798,8 @@ It reports two classes of issues:
   - `usage_overage_prices` defines a type without a matching `included_usages` entry — quota defaults to 0
   - A usage type hidden with `usage_types.<type>.visible => false` has an overage price (not `false` / `null`) in some plan or interval — the customer pays for something the plan card does not show
   - Addon with empty `feature_keys` (unlocks no features)
-  - Addon `countries` naming a country the checkout does not offer as a billing country
+  - Plan, addon or feature `countries` naming a country the checkout does not offer as a billing country
+  - A country the checkout offers in which no visible plan is sold
   - Product `usage_type` not declared in any plan's `included_usages` / `usage_overage_prices`
   - Product declaring `usage_type` without `quantity` (or vice versa)
   - Features defined but never referenced by any plan or addon

@@ -368,6 +368,8 @@ new class extends Component {
         </div>
     @endif
 
+    <x-mollie-billing::overage-minimum :billable="$billable" />
+
     {{-- Stats --}}
     @if ($stats)
         @php

@@ -61,6 +61,7 @@ return [
     'extra_seat_cost' => ':currency:price je weiteren Platz',
     'usage_included' => ':count :type inkl.',
     'usage_overage' => ':currency:price je weitere Einheit (:type)',
+    'usage_overage_per' => ':currency:price je weitere :type',
     'usage_unlimited' => 'Unbegrenzte :type',
     'quota_extra_price' => '+:currency:price/:unit',
     'seat_unit' => 'Platz',
@@ -112,6 +113,7 @@ return [
 
     'coupon_trial_days_added' => '+:days Tage Testphase (:code)',
 
+    'no_plans_in_country' => 'In :country bieten wir derzeit keinen Plan an.',
     'interval_not_offered' => 'Dieser Plan ist im gewählten Abrechnungsintervall nicht verfügbar.',
 
     // Coupon errors

@@ -43,6 +43,33 @@ Defined per plan per interval inside `intervals.{monthly|yearly}`:
 - `included_usages` -- units credited to the wallet each period
 - `usage_overage_prices` -- cost per unit when balance goes negative (cents)
 
+A price below one cent is stated for a quantity instead of for one unit:
+
+```php
+'usage_overage_prices' => [
+    'SMS'    => 15,                                  // 15 ct each
+    'Tokens' => ['price' => 10, 'per' => 100_000],   // 10 ct per 100,000 = 0.0001 ct each
+],
+```
+
+Both numbers are integers. A charge multiplies out the whole line and rounds once (half up), so 1,234,567 tokens cost 1.23. All units of a type at one price are one line, also where some were held back in an earlier period. Units worth less than half a cent in total are not charged yet and stay on the wallet. On a plan without overage for the type they are let go. On the line items the pair is `unit_price_net` (10) and `unit_price_per` (100000, absent for a price per unit); **`total_net` is the amount, never `quantity × unit_price_net`.** The invoice prints such a line as one unit at its total, with "1,234,567× €0.10 / 100,000" in the description.
+
+`usageOveragePrice()` and `billingOveragePrice()` answer in whole cents per unit and round such a price **down** (here: 0). Ask `Support\UsagePrice::of($catalog, $plan, $interval, $type)` for the exact one, `canChargeBillingOverage()` for whether there is one. Overriding `billingOveragePrice()` on your model to switch overage off for a customer: return `null` — a `0` does it for a price per unit, but not for a price per quantity, where 0 is the ordinary answer. A catalog of your own states these prices through `UsagePricePerQuantityCatalogInterface`.
+
+### Minimum amount for a charge
+
+`mollie-billing.minimum_overage_charge_net` (`BILLING_MINIMUM_OVERAGE_CHARGE_NET`, cents, default `0`) keeps a few cents of overage from becoming a payment and an invoice. The overage of all usage types counts together. Below the minimum:
+
+- no payment, no invoice, no dunning; the customer stays active and can go on using the service;
+- the units stay on the wallet as a negative balance and are **paid out of the next period's quota**. Where the quota does not cover them — a pay-per-use type has none — they add up, and are charged in the period in which the minimum is met;
+- held-back units keep the price and the period they were used in, whatever plan or period they are charged in. Several periods at one price become one invoice line over their span;
+- a plan change leaves its excess on the wallet the same way, at the old plan's price; the preview sets `usageOverageBelowMinimum` and the plan screen says so;
+- **a change to a plan without overage for the type charges it at once, whatever the amount** — the excess of the change and what earlier periods held back. Nothing could bring it up to the minimum there, and the negative balance would refuse all usage until the quota had paid it off. The preview sets `usageOverageDueWithChange` and the plan screen says why; at a period-end change the renewal charges it;
+- **what is open when the subscription ends is charged, whatever the amount**: with an immediate cancellation at once, otherwise by the nightly pass that expires the subscription. The sweep the night before the end still holds a small amount back, so that it and the last day's usage become one payment. If an earlier overage payment is still on its way then (a direct debit takes days), the rest is charged the first night after it has settled;
+- the customer is told: dashboard and usage page name the minimum and the amount open towards it (`<x-mollie-billing::overage-minimum>`, `ChargeUsageOverageDirectly::minimumForCustomer()`).
+
+A payment that is being retried and a debt left standing by a failed cycle are collected whatever their amount.
+
 Note: usage quotas are plan-scoped only. Addons do not contribute `included_usages`. See `SubscriptionCatalogInterface::includedUsage()` for details.
 
 The two maps combine, and every combination means something:
@@ -69,6 +96,7 @@ Usage types can be given translated display names via `resources/lang/{locale}/u
 return [
     'Tokens' => 'KI-Tokens',
     'SMS' => 'SMS-Nachrichten',
+    'Tokens_unit' => 'KI-Token',   // optional: one unit, next to a price ("+€0,10/KI-Token")
 ];
 ```
 
@@ -291,12 +319,12 @@ $wallet->meta['deferred_overage'] = [
 ];
 ```
 
-`ChargeUsageOverageDirectly` bills these first and at that price, as their own line; whatever the wallet owes beyond them is ordinary overage at the current plan's price. Without the record, 97 units quoted at 2 ct were billed at the smaller plan's 9 ct, and not at all when the new plan sells no overage.
+`ChargeUsageOverageDirectly` bills these first and at that price; whatever the wallet owes beyond them is ordinary overage at the current plan's price (on the same line where the price is the same). Without the record, 97 units quoted at 2 ct were billed at the smaller plan's 9 ct, and not at all when the new plan sells no overage.
 
 The record never outlives the debt it describes:
 
 - every reader sees it clamped to the wallet's current negative balance, oldest entry first — a credit that pays the debt off ends it;
-- a settled charge removes exactly the units it billed (`SingleChargeHandler` → `WalletUsageService::consumeDeferredOverage()`), so usage that accrued while the payment was settling is not re-labelled with the old price;
+- a settled charge removes exactly the units it billed (`SingleChargeHandler` → `WalletUsageService::creditOverageLine()`), so usage that accrued while the payment was settling is not re-labelled with the old price;
 - a reset that forgives the debt drops it, a reset that preserves the debt keeps what is still owed;
 - a second plan change carries it like an in-flight charge's units rather than reading it as consumption on the plan being left.
 
@@ -358,8 +386,10 @@ $preview['usageChanges']['Tokens'] = [
     'offset_by_new_plan' => 0,      // excess absorbed by new quota + rollover + purchased
     'effective_new_quota' => 800,   // what the user will actually have
     'unresolved_overage' => 0,      // charged as overage if > 0
-    'overage_unit_price_net' => 10,
+    'overage_unit_price_net' => 10, // for `overage_unit_price_per` units
+    'overage_unit_price_per' => 1,  // e.g. 100000 for a price per quantity
     'overage_total_net' => 0,
+    'overage_lines' => [],          // what the total is made of: quantity, price, total_net
 ];
 
 $preview['usageOverageChargeNet'];   // total usage overage charge (cents)
@@ -367,6 +397,10 @@ $preview['usageOverageChargeGross']; // including VAT
 $preview['usageOverageAwaitsChargeInFlight']; // true: another overage charge is still open, so
                                               // the change does not charge this now — the
                                               // next debit does, once that one has completed
+$preview['usageOverageBelowMinimum'];         // true: below `minimum_overage_charge_net`, so the
+                                              // change does not charge it; units stay on the wallet
+$preview['usageOverageDueWithChange'];        // true: below the minimum, but charged with the change —
+                                              // the new plan has no overage for the type
 $preview['usageOverageRequiresMandate'];      // true: no mandate, so the excess cannot be charged
                                               // and the change is refused (also an error of
                                               // type `usage_overage_requires_mandate`)
@@ -384,7 +418,7 @@ The `HasBilling` trait provides display-ready methods:
 | `remainingBillingQuota($type)` | Total units still available (plan + purchased) |
 | `purchasedBillingCredits($type)` | Remaining purchased credits (one-time orders + coupons) |
 | `billingOverageCount($type)` | Overage units (negative balance magnitude) |
-| `billingOveragePrice($type)` | Configured overage unit price from catalog |
+| `billingOveragePrice($type)` | Configured overage price per unit in whole cents; a price per quantity is rounded down, possibly to 0 — ask `UsagePrice::of()` for the exact one |
 | `hasBillingQuotaLeft($type)` | `true` if the balance is positive, or if an overage on this type is chargeable |
 | `canChargeBillingOverage($type)` | Whether an overage could actually be billed: non-Local, mandate present, `allowsBillingOverage()`, and an overage price > 0 for this type. Also drives the hard cap in `WalletUsageService::debit()`, so the gate and the enforcement always agree. |
 

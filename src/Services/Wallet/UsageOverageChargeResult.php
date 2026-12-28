@@ -31,6 +31,14 @@ final class UsageOverageChargeResult
     }
 
     /**
+     * @param  array<int, array<string, mixed>>  $lineItems  what is owed and was not charged
+     */
+    public static function belowMinimum(array $lineItems, int $amountNet): self
+    {
+        return new self(UsageOverageChargeOutcome::BelowMinimum, null, $lineItems, $amountNet);
+    }
+
+    /**
      * @param  array<int, array<string, mixed>>  $lineItems
      */
     public static function charged(?string $paymentId, array $lineItems, int $amountNet, int $amountGross): self

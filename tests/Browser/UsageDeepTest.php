@@ -492,7 +492,10 @@ class UsageDeepTest extends BrowserTestCase
 
         $wallet = $billable->fresh()->getWallet('SMS');
         $this->assertSame(-(30 + $shown['units']), (int) $wallet->balanceInt, 'the open 30 and the excess are both debt');
-        $this->assertSame([['quantity' => $shown['units'], 'unit_price_net' => 15]], WalletUsageService::getDeferredOverage($wallet));
+        $deferred = WalletUsageService::getDeferredOverage($wallet);
+        $this->assertCount(1, $deferred);
+        $this->assertSame([$shown['units'], 15], [$deferred[0]['quantity'], $deferred[0]['unit_price_net']]);
+        $this->assertArrayHasKey('period_start', $deferred[0], 'and the period it was used in');
 
         // The open payment settles: it pays its 30.
         FakeMollie::settle($previous['id'], 'paid');

@@ -6,6 +6,7 @@ namespace GraystackIT\MollieBilling\Features;
 
 use GraystackIT\MollieBilling\Contracts\Billable;
 use GraystackIT\MollieBilling\Contracts\SubscriptionCatalogInterface;
+use GraystackIT\MollieBilling\Support\FeatureCountries;
 
 class FeatureAccess
 {
@@ -37,9 +38,29 @@ class FeatureAccess
      * `hasPlanFeature()` to gate navigation and modules, so mixing the two here
      * turns every unsubscribed-but-plan-assigned billable dark.
      *
+     * A feature with `countries` is part of the answer only where the billing country is listed.
+     *
      * @return array<int, string>
      */
     public function resolveFeatures(Billable $billable): array
+    {
+        return FeatureCountries::unlocked($this->catalog, $this->includedFeatures($billable), $billable->getBillingCountry());
+    }
+
+    /**
+     * Whether the billable's plan and addons include one of the features and only its country
+     * keeps it locked — an upgrade would not unlock it.
+     *
+     * @param  array<int, string>  $features
+     */
+    public function lockedByCountry(Billable $billable, array $features): bool
+    {
+        return ! $this->hasAny($billable, $features)
+            && array_intersect($features, $this->includedFeatures($billable)) !== [];
+    }
+
+    /** @return array<int, string> */
+    private function includedFeatures(Billable $billable): array
     {
         $planCode = $billable->getBillingSubscriptionPlanCode();
 
