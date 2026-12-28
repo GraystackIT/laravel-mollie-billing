@@ -1505,3 +1505,121 @@ it('takes the lines of a refused charge along that are on no wallet', function (
     settleSubCentOverage($billable, $this->payments[$made], 'tr_overage_'.($made + 1));
     expect(tokenBalance($billable))->toBe(0);
 })->with(['set aside at the expiry', 'standing from a failed cycle']);
+
+it('keeps the period of a refused debt recorded before lines carried one', function (): void {
+    $this->travelTo('2026-03-10 02:00:00');
+    $billable = subCentBillable('big', -1_000_000, ['subscription_period_starts_at' => '2026-03-01 10:00:00']);
+    $billable->forceFill(['subscription_meta' => [
+        ...$billable->getBillingSubscriptionMeta(),
+        'usage_overage_status' => ChargeUsageOverageDirectly::STATUS_PENDING,
+        ChargeUsageOverageDirectly::META_KEY => [
+            'payment_id' => null, 'created_at' => '2026-02-20T02:00:00+00:00',
+            'period_start' => '2026-02-01T10:00:00+00:00', 'period_end' => '2026-03-01T10:00:00+00:00',
+            'line_items' => [['kind' => 'overage', 'type' => 'Tokens', 'code' => 'Tokens', 'quantity' => 20, 'unit_price_net' => 10, 'total_net' => 200, 'settles_wallet' => false]],
+        ],
+    ]])->save();
+
+    app(ChargeUsageOverageDirectly::class)->handle($billable->refresh());
+
+    expect(array_column(chargedOverageLines($billable), 'total_net'))->toBe([200, 100])
+        ->and(array_column(chargedOverageLines($billable), 'period_start'))->toBe(['2026-02-01T10:00:00+00:00', '2026-03-01T10:00:00+00:00']);
+});
+
+/** 2.00 standing on no wallet, refused by Mollie, and 1.00 used since. */
+function refusedDebtAndNewUsage(): TestBillable
+{
+    $billable = subCentBillable('big', -2_000_000);
+    app(ChargeUsageOverageDirectly::class)->handle($billable);
+    app(ChargeUsageOverageDirectly::class)->deferFailedCycle($billable->refresh());
+    test()->travel(ChargeUsageOverageDirectly::RECOLLECT_AFTER_DAYS + 1)->days();
+    test()->mollieRefuses = true;
+    expect(fn () => app(ChargeUsageOverageDirectly::class)->handle($billable->refresh()))->toThrow('refused');
+    test()->mollieRefuses = false;
+    test()->payments = [];
+    $billable->refresh()->getWallet('Tokens')->forceWithdraw(1_000_000, ['type' => 'Tokens', 'reason' => 'usage']);
+
+    return $billable->refresh();
+}
+
+it('makes one payment when two charges for a customer overlap', function (string $second): void {
+    $billable = refusedDebtAndNewUsage();
+    $outcome = null;
+
+    whileChargeIsPriced(function () use ($billable, $second, &$outcome): void {
+        $other = TestBillable::query()->findOrFail($billable->getKey());
+        $other->getWallet('Tokens')->forceWithdraw(500_000, ['type' => 'Tokens', 'reason' => 'usage']);
+
+        if ($second === 'the retry job') {
+            (new GraystackIT\MollieBilling\Jobs\RetryUsageOverageChargeJob(TestBillable::class, $other->getKey()))
+                ->handle(app(ChargeUsageOverageDirectly::class));
+        } else {
+            $outcome = app(ChargeUsageOverageDirectly::class)->handle($other)->outcome;
+        }
+    });
+
+    app(ChargeUsageOverageDirectly::class)->handle($billable);
+
+    // The debt is asked for once and still on record; the second one's units wait on the wallet.
+    expect($this->payments)->toHaveCount(1)
+        ->and(array_column(chargedOverageLines($billable), 'total_net'))->toBe([200, 100])
+        ->and($billable->getBillingSubscriptionMeta()['usage_overage_status'])->toBe(ChargeUsageOverageDirectly::STATUS_PENDING);
+
+    if ($second === 'another charge') {
+        expect($outcome)->toBe(UsageOverageChargeOutcome::InProgress);
+    }
+})->with(['another charge', 'the retry job']);
+
+it('stands down when what it read has been charged by another process since', function (string $how): void {
+    $billable = refusedDebtAndNewUsage();
+    $stale = TestBillable::query()->findOrFail($billable->getKey());
+
+    app(ChargeUsageOverageDirectly::class)->handle($billable);
+    expect($this->payments)->toHaveCount(1);
+
+    if ($how === 'the retry') {
+        $result = app(ChargeUsageOverageDirectly::class)->retry($stale);
+    } else {
+        $result = app(ChargeUsageOverageDirectly::class)->handle($stale);
+    }
+
+    expect($result->outcome)->toBe(UsageOverageChargeOutcome::InProgress)
+        ->and($this->payments)->toHaveCount(1)
+        ->and(array_column(chargedOverageLines($billable), 'total_net'))->toBe([200, 100])
+        ->and($billable->getBillingSubscriptionMeta()[ChargeUsageOverageDirectly::META_KEY]['payment_id'])->not->toBeNull();
+})->with(['a charge', 'the retry']);
+
+it('puts the excess of a plan change back on the wallet while another charge is being made', function (): void {
+    $billable = subCentBillable('big', -3_000_000);
+    $lock = Illuminate\Support\Facades\Cache::lock('billing:overage-charge:'.$billable->getKey(), 60);
+    expect($lock->get())->toBeTrue();
+
+    app(WalletPlanChangeAdjuster::class)->adjust(
+        $billable, 'big', 'monthly', 'capped', 'monthly', $billable->getBillingPeriodStartsAt(), $billable->nextBillingDate(),
+    );
+
+    expect($this->payments)->toBe([])
+        ->and(tokenBalance($billable))->toBeLessThan(0)
+        ->and(WalletUsageService::getDeferredOverage($billable->getWallet('Tokens'))[0]['unit_price_per'] ?? null)->toBe(100_000);
+    $lock->release();
+});
+
+it('prices a refund of units from what is on record, not from the instance it was handed', function (): void {
+    $calls = fakeRefundsAtMollie();
+    $billable = subCentBillable('big', -30_000);
+    app(ChargeUsageOverageDirectly::class)->handle($billable);
+    $invoice = settleSubCentOverage($billable, $this->payments[0]);
+    $retained = BillingInvoice::query()->findOrFail($invoice->getKey());
+    $refunds = app(RefundInvoiceService::class);
+
+    // 0.4 ct of 3, without a credit note. The next 14,000 reach 1.8 ct.
+    $refunds->refundOverageUnits($invoice, 'Tokens', 4_000, RefundReasonCode::Goodwill);
+    expect((int) $refunds->refundOverageUnits($retained, 'Tokens', 14_000, RefundReasonCode::Goodwill)->amount_net)->toBe(-2);
+
+    $retained = BillingInvoice::query()->findOrFail($invoice->getKey());
+    $refunds->refundOverageUnits($invoice->refresh(), 'Tokens', 4_000, RefundReasonCode::Goodwill); // 2.2 ct: nothing
+    $refunds->refundFully($retained, RefundReasonCode::Goodwill);
+
+    expect(tokenBalance($billable))->toBe(30_000)
+        ->and((int) $invoice->refresh()->refunded_net)->toBe(3)
+        ->and($calls->gross)->toHaveCount(2);
+});

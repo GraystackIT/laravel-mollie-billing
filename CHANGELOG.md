@@ -47,6 +47,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A refund of overage units uses each invoice line's own price where a type was billed at two.
 - The preview of a change that leaves plan and interval alone no longer quotes overage: the change
   charges none.
+- Two processes charging the same customer's overage at once make one payment
+  (`UsageOverageChargeOutcome::InProgress` for the other).
 - An overage charge made after one that Mollie refused no longer drops that one's lines where they
   had left the wallet already (excess of a plan change, a standing debt).
 - Units a plan change puts back on the wallet are no longer counted as usage a second time on the

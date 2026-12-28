@@ -30,6 +30,11 @@ final class UsageOverageChargeResult
         return new self(UsageOverageChargeOutcome::NothingToCharge);
     }
 
+    public static function inProgress(): self
+    {
+        return new self(UsageOverageChargeOutcome::InProgress);
+    }
+
     /**
      * @param  array<int, array<string, mixed>>  $lineItems  what is owed and was not charged
      */

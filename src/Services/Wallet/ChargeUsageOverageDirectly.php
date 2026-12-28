@@ -15,6 +15,7 @@ use GraystackIT\MollieBilling\Support\BillingRoute;
 use GraystackIT\MollieBilling\Support\BillingTime;
 use GraystackIT\MollieBilling\Support\Concerns\MutatesBillingMeta;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Mollie\Api\Http\Data\Money;
 use Mollie\Api\Http\Requests\CreatePaymentRequest;
@@ -125,6 +126,9 @@ class ChargeUsageOverageDirectly
      */
     public const AFTER_END_KEY = 'usage_overage_after_end';
 
+    /** Longer than the requests of one charge take; frees the customer after a process died. */
+    private const CHARGE_LOCK_SECONDS = 180;
+
     /**
      * Days a debt rests after a cycle gave up before a renewal may try again.
      *
@@ -215,7 +219,11 @@ class ChargeUsageOverageDirectly
 
         $result = $this->recollect($billable, includeStandingDebt: true);
 
-        return $result->outcome === UsageOverageChargeOutcome::Charged ? 'started' : 'nothing';
+        return match ($result->outcome) {
+            UsageOverageChargeOutcome::Charged => 'started',
+            UsageOverageChargeOutcome::InProgress => 'in_flight',
+            default => 'nothing',
+        };
     }
 
     /**
@@ -957,10 +965,12 @@ class ChargeUsageOverageDirectly
             return [];
         }
 
-        return array_values(array_filter(
-            (array) ($this->pendingCharge($billable)['line_items'] ?? []),
+        $refused = (array) $this->pendingCharge($billable);
+
+        return $this->withCyclePeriod($billable, $refused, array_values(array_filter(
+            (array) ($refused['line_items'] ?? []),
             static fn ($line): bool => is_array($line) && ($line['settles_wallet'] ?? true) === false,
-        ));
+        )));
     }
 
     /**
@@ -1514,6 +1524,45 @@ class ChargeUsageOverageDirectly
             return UsageOverageChargeResult::nothingToCharge();
         }
 
+        if (! $billable instanceof Model) {
+            return $this->chargeWhileLocked($billable, $lineItems, $totalNet, $takenAfterEnd);
+        }
+
+        // One charge per customer at a time. Between the snapshot and Mollie's answer the slot
+        // has no payment id and reads like a refused charge, which the next one takes along:
+        // both would collect it. Non-blocking, like the other money paths: what the loser has
+        // read is out of date by the time it would get its turn.
+        $lock = Cache::lock('billing:overage-charge:'.$billable->getKey(), self::CHARGE_LOCK_SECONDS);
+
+        if (! $lock->get()) {
+            return $this->standDown($billable, 'another charge is being made');
+        }
+
+        try {
+            return $this->chargeWhileLocked($billable, $lineItems, $totalNet, $takenAfterEnd);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function standDown(Billable $billable, string $why): UsageOverageChargeResult
+    {
+        Log::info('Overage charge stood down: '.$why, [
+            'billable' => $billable instanceof Model ? $billable->getKey() : null,
+        ]);
+
+        return UsageOverageChargeResult::inProgress();
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $lineItems
+     * @param  array<int, array<string, mixed>>|null  $takenAfterEnd  see {@see charge()}
+     */
+    private function chargeWhileLocked(Billable $billable, array $lineItems, int $totalNet, ?array $takenAfterEnd): UsageOverageChargeResult
+    {
+        // What the lines were built from: persistPendingCharge() writes only if it still holds.
+        $asRead = $billable->getBillingSubscriptionMeta();
+
         // Shared fallback with checkout and the webhook: the country decides the
         // rate actually charged, so all sites must agree on it. Not
         // `default_billing_country`, which only pre-selects a dropdown.
@@ -1538,12 +1587,8 @@ class ChargeUsageOverageDirectly
         // pending. If the API call fails the amount owed is still on record, so
         // the daily sweep can pick it up instead of the charge evaporating with
         // the wallet balances it was derived from.
-        if (! $this->persistPendingCharge($billable, null, $lineItems, $vat, $takenAfterEnd)) {
-            Log::info('Overage charge stood down: units were set aside while it was being priced', [
-                'billable' => $billable instanceof Model ? $billable->getKey() : null,
-            ]);
-
-            return UsageOverageChargeResult::nothingToCharge();
+        if (! $this->persistPendingCharge($billable, null, $lineItems, $vat, $asRead, $takenAfterEnd)) {
+            return $this->standDown($billable, 'what is owed has changed since it was read');
         }
 
         $stableKey = $this->idempotencyKeyFor($billable, $vat);
@@ -1601,10 +1646,12 @@ class ChargeUsageOverageDirectly
      *
      * @param  array<int, array<string, mixed>>  $lineItems
      * @param  array{net:int,vat:int,gross:int,rate:float}  $vat
+     * @param  array<string, mixed>|null  $asRead  the `subscription_meta` the lines were built from;
+     *         null to complete the snapshot just written
      * @param  array<int, array<string, mixed>>|null  $takenAfterEnd  see {@see charge()}
      * @return bool  false: nothing was written, because the lines are no longer what is owed
      */
-    private function persistPendingCharge(Billable $billable, ?string $paymentId, array $lineItems, array $vat, ?array $takenAfterEnd = null): bool
+    private function persistPendingCharge(Billable $billable, ?string $paymentId, array $lineItems, array $vat, ?array $asRead = null, ?array $takenAfterEnd = null): bool
     {
         if (! $billable instanceof Model) {
             return true;
@@ -1627,16 +1674,27 @@ class ChargeUsageOverageDirectly
 
         $written = true;
 
-        $this->mutateBillingMeta($billable, function (array $meta) use ($paymentId, $lineItems, $vat, $periodStart, $periodEnd, $takenAfterEnd, &$written): ?array {
+        $this->mutateBillingMeta($billable, function (array $meta) use ($paymentId, $lineItems, $vat, $periodStart, $periodEnd, $takenAfterEnd, $asRead, &$written): ?array {
             $existing = (array) ($meta[self::META_KEY] ?? []);
 
+            // The lines were built from what this instance has read, and no row lock spans the
+            // time since: pricing asks for the VAT, possibly over the network. If another
+            // process has charged, settled or given up in between, the slot holds its work.
+            // `!=`, because a JSON column may give the keys back in another order.
+            if ($asRead !== null
+                && ($existing != (array) ($asRead[self::META_KEY] ?? [])
+                    || ($meta['usage_overage_status'] ?? null) !== ($asRead['usage_overage_status'] ?? null))
+            ) {
+                $written = false;
+
+                return null;
+            }
+
             if ($takenAfterEnd !== null) {
-                // Pricing asks for the VAT, possibly over the network, so no lock spans it, and
-                // the expiry may have set units aside in the meantime: off the wallets this
-                // charge has read, into the queue it is about to clear. Charged now, they would
-                // be credited a second time at the settlement, or be gone without a charge. The
-                // queue changes with every such move, so it is the witness. They wait there for
-                // the next pass. `!=`, because a JSON column may give the keys back in another order.
+                // The same for the expiry, which sets units aside without the charge lock: off
+                // the wallets this charge has read, into the queue it is about to clear. Charged
+                // now, they would be credited a second time at the settlement, or be gone
+                // without a charge. They wait in the queue for the next pass.
                 if (self::afterEndIn($meta) != $takenAfterEnd) {
                     $written = false;
 

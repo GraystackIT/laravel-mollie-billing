@@ -26,6 +26,13 @@ enum UsageOverageChargeOutcome: string
     /** A Mollie payment was created. The BillingInvoice follows via the webhook. */
     case Charged = 'charged';
 
+    /**
+     * Another process is charging this customer, or has since the caller read what is owed.
+     * Nothing was charged or written here, and what the slot holds is the other one's — not
+     * {@see NothingToCharge}, on which RetryUsageOverageChargeJob clears it.
+     */
+    case InProgress = 'in_progress';
+
     /** The pending charge's payment already produced an invoice; re-charging would double-bill. */
     case AlreadySettled = 'already_settled';
 }

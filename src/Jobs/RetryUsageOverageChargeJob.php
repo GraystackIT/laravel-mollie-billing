@@ -237,6 +237,12 @@ class RetryUsageOverageChargeJob implements ShouldQueue, ShouldBeUnique
             throw $e;
         }
 
+        // Another process is charging this customer, or has: the slot is its record, not ours
+        // to clear. If its charge fails, the nightly pass dispatches this job again.
+        if ($result->outcome === UsageOverageChargeOutcome::InProgress) {
+            return;
+        }
+
         $this->mutateBillingMeta($billable, static function (array $meta): ?array {
             if (! array_key_exists(self::INLINE_FAILURES_KEY, $meta)) {
                 return null;

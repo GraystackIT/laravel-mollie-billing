@@ -238,6 +238,8 @@ rounded once. `Support\UsagePrice` is the one place that knows the pair; on line
   `InvoiceRefunded`. They are counted as `returned_units` on the invoice line they were billed on,
   so the running total goes on from them. Refused, the last units of a line could not be returned
   at all once its cents were. Units that are worth something are still never returned for 0.00.
+  Units are priced under the refund lock (`price_units`), from the row and not from the instance the
+  caller holds, which may not know what has been returned since.
 - **The preview settles usage only with a change of plan or interval**, as `UpdateSubscription`
   does. A change of seats or addons quoted overage "due now" that nothing charged.
 
@@ -254,6 +256,14 @@ payment in flight, and the preview says it is collected with the next debit (`sl
 may charge the wallets its lines came from again. Lines that are on no wallet any more (a plan
 change's excess, a standing debt, what an expiry set aside) go into that new charge, because its
 snapshot replaces the refused one (`refusedLinesOffTheWallet()`).
+
+**One overage charge per customer at a time** (cache lock `billing:overage-charge:{id}`, held from
+pricing to Mollie's answer). In between, the slot has no payment id and reads like a refused charge,
+so a second process took the debt along into a payment of its own: 2.00 asked for twice. The lock
+does not cover what was read before it, so the snapshot is only written while slot, status and queue
+are still what the lines were built from. Either way the loser stands down with
+`UsageOverageChargeOutcome::InProgress`. Not `NothingToCharge`: on that `RetryUsageOverageChargeJob`
+clears the slot, which holds the other process's payment.
 
 The lines of a plan change carry the period of the plan being left (`adjust()`), because an interval
 change has already started the new period when they are charged or put back.
@@ -285,8 +295,7 @@ period.
   debit fails for good, both are asked for once more together after `RECOLLECT_AFTER_DAYS`, and then
   stand as one debt like any other. A line is taken over in the write that fills the slot, so it is
   never in both places. A charge that was priced while the expiry set units aside writes nothing
-  and stands down: it has read units from the wallet that are in the queue by now. It compares the
-  queue instead of holding a lock, because pricing asks for the VAT, possibly over the network.
+  and stands down: it has read units from the wallet that are in the queue by now.
 - **Charged whatever the amount on a plan without overage for the type** (maintainer's decision,
   27 December 2026: "in that case it has to be paid"). There nothing joins the units, so they never
   reach the minimum, and a negative balance on a hard-capped plan refuses every debit until the

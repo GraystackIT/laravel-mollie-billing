@@ -741,10 +741,10 @@ class CheckConfigCommand extends Command
     /**
      * The package's own money-path locks are cache locks, so the cache store decides.
      *
-     * `UpdateSubscription`, `RefundInvoiceService` and `SyncSeatsJob` each serialise on a
-     * `Cache::lock()` — that is what replaced the long transaction they used to hold, and
-     * it is the only thing standing between two concurrent plan changes, two refund clicks
-     * or two seat deltas. On the `array` store that lock lives in one process's memory, and
+     * `UpdateSubscription`, `RefundInvoiceService`, `ChargeUsageOverageDirectly` and
+     * `SyncSeatsJob` each serialise on a `Cache::lock()` — that is what replaced the long
+     * transaction they used to hold, and it is the only thing standing between two concurrent
+     * plan changes, two refund clicks, two overage charges or two seat deltas. On the `array` store that lock lives in one process's memory, and
      * on `null` it does not exist at all: every caller gets it, and both changes proceed.
      *
      * Reported for the same deployment shape as the wallet lock — anything but a sync queue
@@ -768,7 +768,7 @@ class CheckConfigCommand extends Command
         $this->addWarning($scope, sprintf(
             'The default cache store [%s] uses the [%s] driver, and this package serialises '
             .'its money paths with Cache::lock(): plan changes (billing:subscription-change), '
-            .'refunds (billing:invoice-refund) and seat deltas (billing:seat-sync). '
+            .'refunds (billing:invoice-refund), overage charges (billing:overage-charge) and seat deltas (billing:seat-sync). '
             .'%s Point CACHE_STORE at a shared, lock-capable store (redis, memcached, database, file).',
             $store,
             $driver,

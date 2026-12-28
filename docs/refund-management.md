@@ -100,6 +100,7 @@ The core method that all others delegate to. Accepts a request array:
 $refundService->refund($invoice, [
     'amount_net' => 500,            // null = full refund
     'wallet_credits' => ['Tokens' => 100],
+    'price_units' => false,         // true: the amount is what the invoice charged for wallet_credits
     'reason_code' => RefundReasonCode::Goodwill,
     'reason_text' => 'optional explanation',
     'notify_user' => true,

@@ -19,7 +19,6 @@ use GraystackIT\MollieBilling\Notifications\AdminRefundFailedNotification;
 use GraystackIT\MollieBilling\Notifications\RefundProcessedNotification;
 use GraystackIT\MollieBilling\Services\Wallet\WalletUsageService;
 use GraystackIT\MollieBilling\Exceptions\RefundInProgressException;
-use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -80,7 +79,10 @@ class RefundInvoiceService
      * (see {@see performRefund()}); only the admin alert for a failed Mollie call
      * is sent from here, after that transaction has rolled back.
      *
-     * @param  array{amount_net?: ?int, wallet_credits?: array<string,int>, reason_code: RefundReasonCode, reason_text?: ?string, notify_user?: bool, line_items?: ?array, line_index?: ?int}  $request
+     * @param  array{amount_net?: ?int, wallet_credits?: array<string,int>, reason_code: RefundReasonCode, reason_text?: ?string, notify_user?: bool, line_items?: ?array, line_index?: ?int, price_units?: bool}  $request
+     *
+     * With `price_units` the amount is what the invoice charged for `wallet_credits`, worked out
+     * under the refund lock; `amount_net` is ignored then.
      *
      * @return BillingInvoice  the credit note; the invoice itself where only overage units went back
      *                         that come to 0.00 ({@see returnUnitsWorthNothing()})
@@ -119,15 +121,6 @@ class RefundInvoiceService
         if ($invoice->refundablePaymentId() === null) {
             throw (new InvalidRefundTargetException('Invoice has no Mollie payment to refund against: it collected none, and no invoice it was settled out of did.'))
                 ->withTranslation('billing::exceptions.refund.no_payment');
-        }
-
-        if ($invoice->invoice_kind === InvoiceKind::Overage
-            && $walletCredits !== []
-            && $lineItems === null
-            && $lineIndex === null
-            && (int) ($request['amount_net'] ?? $invoice->remainingRefundableNet()) === 0
-        ) {
-            return $this->returnUnitsWorthNothing($invoice, $walletCredits, $reasonCode);
         }
 
         // The admin alert for a failed Mollie refund has to survive the rollback
@@ -174,7 +167,7 @@ class RefundInvoiceService
      * invoice has to travel with it — an operator diagnosing the failure needs the refund
      * target, and the alert's own fallback can only guess at it.
      *
-     * @param  array{amount_net?: ?int, wallet_credits?: array<string,int>, reason_code: RefundReasonCode, reason_text?: ?string, notify_user?: bool, line_items?: ?array, line_index?: ?int}  $request
+     * @param  array{amount_net?: ?int, wallet_credits?: array<string,int>, reason_code: RefundReasonCode, reason_text?: ?string, notify_user?: bool, line_items?: ?array, line_index?: ?int, price_units?: bool}  $request
      * @param  array<string,int>  $walletCredits
      * @param  array{billable: Billable, exception: \Throwable, invoice: BillingInvoice}|null  $mollieFailure
      */
@@ -198,8 +191,9 @@ class RefundInvoiceService
         // that is the invoice it was settled out of: the refund moves that payment's money,
         // and the webhook for that payment — which books refunds it does not recognise —
         // serialises on that invoice's lock.
+        $lockInvoice = InvoiceService::settlementRoot($invoice) ?? $invoice;
         $paymentId = (string) $invoice->refundablePaymentId();
-        $lock = self::refundLock($invoice);
+        $lock = Cache::lock('billing:invoice-refund:'.$lockInvoice->id, 120);
 
         if (! $lock->get()) {
             throw new RefundInProgressException($invoice);
@@ -207,8 +201,8 @@ class RefundInvoiceService
 
         try {
             // ── Phase 1: decide, under the row lock, in a transaction of its own ──────────
-            /** @var array{net:int, gross:int, description:string, billable:Billable|null, already_refunded_net:int, line_items:?array} $plan */
-            $plan = DB::transaction(function () use ($invoice, $request, $reasonCode, $reasonText, $lineItems, $lineIndex): array {
+            /** @var array{net:int, gross:int, description:string, billable:Billable|null, already_refunded_net:int, line_items:?array}|null $plan */
+            $plan = DB::transaction(function () use ($invoice, $request, $reasonCode, $reasonText, $walletCredits, $lineItems, $lineIndex): ?array {
                 $fresh = BillingInvoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
 
                 // A refund by line defaults to what is left of that line, not of the invoice.
@@ -221,7 +215,23 @@ class RefundInvoiceService
                     }
                 }
 
-                $refundAmountNet = $request['amount_net'] ?? $lineRemaining ?? $fresh->remainingRefundableNet();
+                // Units are priced here and not by the caller: what earlier refunds gave back
+                // decides the price of the next ones, and only this row is sure to know it.
+                $refundAmountNet = empty($request['price_units'])
+                    ? $request['amount_net'] ?? $lineRemaining ?? $fresh->remainingRefundableNet()
+                    : $this->priceOfUnits($fresh, $walletCredits);
+
+                if ($refundAmountNet === 0
+                    && $walletCredits !== []
+                    && $lineItems === null
+                    && $lineIndex === null
+                    && $fresh->invoice_kind === InvoiceKind::Overage
+                    && $this->priceOfUnits($fresh, $walletCredits) === 0
+                ) {
+                    $this->returnUnitsWorthNothing($fresh, $walletCredits, $reasonCode);
+
+                    return null;
+                }
 
                 if ($refundAmountNet <= 0) {
                     throw new InvalidBillingInputException('Refund amount must be positive.', 'billing::exceptions.refund.amount_positive');
@@ -262,6 +272,10 @@ class RefundInvoiceService
                     'line_items' => $lineItems,
                 ];
             });
+
+            if ($plan === null) {
+                return $invoice->refresh();
+            }
 
             // ── Phase 2: the money, with no lock and no transaction held ─────────────────
             //
@@ -405,7 +419,10 @@ class RefundInvoiceService
             $this->invoices->issueCreditNoteDocument($creditNote, $invoice->refresh());
 
             if ($plan['billable'] !== null) {
-                InvoiceService::announceBooked(new InvoiceRefunded($plan['billable'], $invoice, $creditNote, $request));
+                $announced = empty($request['price_units'])
+                    ? $request
+                    : ['amount_net' => $plan['net']] + array_diff_key($request, ['price_units' => true]);
+                InvoiceService::announceBooked(new InvoiceRefunded($plan['billable'], $invoice, $creditNote, $announced));
 
                 if ($notifyUser) {
                     try {
@@ -426,13 +443,6 @@ class RefundInvoiceService
         }
     }
 
-    private static function refundLock(BillingInvoice $invoice): Lock
-    {
-        $lockInvoice = InvoiceService::settlementRoot($invoice) ?? $invoice;
-
-        return Cache::lock('billing:invoice-refund:'.$lockInvoice->id, 120);
-    }
-
     /**
      * Give overage units back that no money belongs to.
      *
@@ -443,50 +453,34 @@ class RefundInvoiceService
      * total of {@see unitsNet()} goes on from them: the cent they were part of comes with a
      * later unit.
      *
+     * Units that are worth something are never given back this way: the caller asked for them
+     * without the money, or the money went back before without them.
+     *
+     * @param  BillingInvoice  $invoice  the row locked for this refund
      * @param  array<string, int>  $unitsPerType
      */
-    private function returnUnitsWorthNothing(BillingInvoice $invoice, array $unitsPerType, RefundReasonCode $reasonCode): BillingInvoice
+    private function returnUnitsWorthNothing(BillingInvoice $invoice, array $unitsPerType, RefundReasonCode $reasonCode): void
     {
-        $lock = self::refundLock($invoice);
+        $lines = (array) $invoice->line_items;
 
-        if (! $lock->get()) {
-            throw new RefundInProgressException($invoice);
+        foreach ($unitsPerType as $type => $units) {
+            foreach ($lines as $index => $line) {
+                if (($line['code'] ?? $line['type'] ?? null) === (string) $type) {
+                    $lines[$index]['returned_units'] = (int) ($line['returned_units'] ?? 0) + $units;
+                    break;
+                }
+            }
         }
 
-        try {
-            DB::transaction(function () use ($invoice, $unitsPerType): void {
-                $fresh = BillingInvoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
-                $credited = $this->assertRefundableUnits($fresh, $unitsPerType);
-                $lines = (array) $fresh->line_items;
+        $invoice->line_items = $lines;
+        $invoice->save();
 
-                foreach ($unitsPerType as $type => $units) {
-                    // Worth something after all: the caller asked for them without the money,
-                    // or the money went back before without them.
-                    if ($this->unitsNet($fresh, (string) $type, $units, $credited[(string) $type] ?? 0) > 0) {
-                        throw new InvalidBillingInputException('Refund amount must be positive.', 'billing::exceptions.refund.amount_positive');
-                    }
+        $billable = $invoice->billable()->first();
 
-                    foreach ($lines as $index => $line) {
-                        if (($line['code'] ?? $line['type'] ?? null) === (string) $type) {
-                            $lines[$index]['returned_units'] = (int) ($line['returned_units'] ?? 0) + $units;
-                            break;
-                        }
-                    }
-                }
-
-                $fresh->line_items = $lines;
-                $fresh->save();
-
-                $billable = $fresh->billable()->first();
-
-                if ($billable instanceof Billable) {
-                    foreach ($unitsPerType as $type => $units) {
-                        $this->wallet->credit($billable, (string) $type, $units);
-                    }
-                }
-            });
-        } finally {
-            $lock->release();
+        if ($billable instanceof Billable) {
+            foreach ($unitsPerType as $type => $units) {
+                $this->wallet->credit($billable, (string) $type, $units);
+            }
         }
 
         Log::info('Overage units given back without a refund: they come to 0.00', [
@@ -494,8 +488,6 @@ class RefundInvoiceService
             'units' => $unitsPerType,
             'reason' => $reasonCode->value,
         ]);
-
-        return $invoice->refresh();
     }
 
     /**
@@ -615,7 +607,8 @@ class RefundInvoiceService
                 }
             }
 
-            $alreadyCredited = $this->alreadyCreditedUnits($invoice);
+            // From the row: units that came to 0.00 are counted on it, not on a credit note.
+            $alreadyCredited = $this->alreadyCreditedUnits($invoice->fresh() ?? $invoice);
 
             foreach ($walletCredits as $type => $units) {
                 $remaining = $units - (int) ($alreadyCredited[$type] ?? 0);
@@ -695,10 +688,8 @@ class RefundInvoiceService
                 ->withTranslation('billing::exceptions.refund.only_overage');
         }
 
-        $credited = $this->assertRefundableUnits($invoice, [$usageType => $units]);
-
         return $this->refund($invoice, [
-            'amount_net' => $this->unitsNet($invoice, $usageType, $units, $credited[$usageType] ?? 0),
+            'price_units' => true,
             'wallet_credits' => [$usageType => $units],
             'reason_code' => $reason,
             'reason_text' => $reasonText,
@@ -721,19 +712,29 @@ class RefundInvoiceService
                 ->withTranslation('billing::exceptions.refund.only_overage');
         }
 
-        $credited = $this->assertRefundableUnits($invoice, $unitsPerType);
-
-        $amountNet = 0;
-        foreach ($unitsPerType as $type => $units) {
-            $amountNet += $this->unitsNet($invoice, (string) $type, (int) $units, $credited[(string) $type] ?? 0);
-        }
-
         return $this->refund($invoice, [
-            'amount_net' => $amountNet,
+            'price_units' => true,
             'wallet_credits' => $unitsPerType,
             'reason_code' => $reason,
             'reason_text' => $reasonText,
         ]);
+    }
+
+    /**
+     * What the invoice charged for these units, once they are checked to be refundable.
+     *
+     * @param  array<string, int>  $unitsPerType
+     */
+    private function priceOfUnits(BillingInvoice $invoice, array $unitsPerType): int
+    {
+        $credited = $this->assertRefundableUnits($invoice, $unitsPerType);
+        $net = 0;
+
+        foreach ($unitsPerType as $type => $units) {
+            $net += $this->unitsNet($invoice, (string) $type, $units, $credited[(string) $type] ?? 0);
+        }
+
+        return $net;
     }
 
     /**
