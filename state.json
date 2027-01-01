@@ -582,6 +582,15 @@
                 "month_end: charge #0 tr_ExLj3HaXJskdvt8nK4fbJ created 2026-12-31T00:14:24+00:00 (pending, 34.51)"
             ],
             "problems": []
+        },
+        {
+            "at": "2027-01-01T16:37:52+00:00",
+            "created_world": false,
+            "rebuilt_world": false,
+            "observations": [
+                "daily: charge #2 tr_zmfQRbXdbzxbMqZyBghbJ created 2027-01-01T00:36:38+00:00 (pending, 1.00)"
+            ],
+            "problems": []
         }
     ],
     "created_at": "2026-12-08T20:21:57+00:00",
@@ -823,6 +832,14 @@
                     "newest_charge": "tr_PqsJ8tNaREhHKnJCC8faJ",
                     "newest_charge_status": "pending",
                     "answer": "refused: already charged"
+                },
+                {
+                    "at": "2027-01-01T16:37:57+00:00",
+                    "sent": "2027-01-12",
+                    "kind": "later",
+                    "newest_charge": "tr_PqsJ8tNaREhHKnJCC8faJ",
+                    "newest_charge_status": "pending",
+                    "answer": "refused: already charged"
                 }
             ],
             "canceled_at": null,
@@ -849,7 +866,7 @@
         }
     },
     "mandate_id": "mdt_aXzHpzpmXd",
-    "last_checked_at": "2026-12-31T16:21:03+00:00",
+    "last_checked_at": "2027-01-01T16:37:52+00:00",
     "last_problems": [],
     "retired_subscriptions": {
         "daily": {
@@ -863,7 +880,7 @@
             "retired_at": "2026-12-09T23:25:11+00:00"
         }
     },
-    "mandate_last_valid_at": "2026-12-31T16:21:03+00:00",
+    "mandate_last_valid_at": "2027-01-01T16:37:52+00:00",
     "previous_daily_worlds": [
         {
             "created_at": "2026-12-09T23:25:11+00:00",
@@ -1135,7 +1152,7 @@
             "times": 10,
             "id": "sub_VRGj7cB7yp",
             "status": "active",
-            "next_payment_date": "2027-01-01",
+            "next_payment_date": "2027-01-02",
             "canceled_at": null,
             "payments": [
                 {
@@ -1157,9 +1174,19 @@
                     "expected_cycle": [
                         "2026-12-31"
                     ]
+                },
+                {
+                    "id": "tr_zmfQRbXdbzxbMqZyBghbJ",
+                    "created_at": "2027-01-01T00:36:38+00:00",
+                    "paid_at": null,
+                    "status": "pending",
+                    "amount": "1.00",
+                    "expected_cycle": [
+                        "2027-01-01"
+                    ]
                 }
             ]
         },
-        "mandate_last_valid_at": "2026-12-31T16:21:03+00:00"
+        "mandate_last_valid_at": "2027-01-01T16:37:52+00:00"
     }
 }
